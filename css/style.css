@@ -3216,3 +3216,30 @@ html, body {
     0%, 100% { transform: scale(1); opacity: 0.85; }
     50%      { transform: scale(0.76); opacity: 0.4; }
 }
+
+/* === MOBILE SMOOTH WORLD ATLAS SCROLLING === */
+#map-scroll-container {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+    touch-action: pan-y;
+    will-change: scroll-position;
+}
+
+.map-card-node {
+    will-change: transform;
+    contain: layout style;
+}
+
+/* Replace heavy offscreen drop-shadow filters on touch devices with GPU-cheap box-shadow */
+@media (pointer: coarse), (max-width: 960px) {
+    .map-card-node.unlocked.atlas-focused {
+        filter: none !important;
+    }
+
+    .map-card-node.unlocked.atlas-focused .torn-paper-shell {
+        box-shadow:
+            0 0 0 2px var(--atlas-glow),
+            0 14px 28px rgba(0, 0, 0, 0.32),
+            0 0 20px var(--atlas-glow) !important;
+    }
+}
