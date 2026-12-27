@@ -43,8 +43,33 @@ class AudioEngine {
         }
     }
 
+    playAtlasTrack(src) {
+        if (!src) { this.stopAtlasTrack(); return; }
+        this._atlasTrackSrc = src;
+        if (!this.enabled) return;
+        if (this.atlasBgm && this.atlasBgm.datasetSrc === src) {
+            if (this.atlasBgm.paused) this.atlasBgm.play().catch(() => {});
+            return;
+        }
+        this.stopAtlasTrack();
+        const a = new Audio(src);
+        a.datasetSrc = src;
+        a.loop = true;
+        a.volume = 0.55;
+        this.atlasBgm = a;
+        a.play().catch(() => {});
+    }
+
+    stopAtlasTrack() {
+        if (this.atlasBgm) {
+            this.atlasBgm.pause();
+            this.atlasBgm = null;
+        }
+    }
+
     playThunder() {
         if (!this.enabled) return;
+        if (typeof appMode !== 'undefined' && !['MENU', 'PLAYING', 'READY'].includes(appMode)) return;
         const now = performance.now();
         if (now - this._lastThunderTime < 900) return;
         this._lastThunderTime = now;
@@ -54,6 +79,15 @@ class AudioEngine {
             pick.currentTime = 0;
             pick.play().catch(() => {});
         } catch (_) {}
+    }
+
+    stopThunder() {
+        this.thunderSfx.forEach(s => {
+            try {
+                s.pause();
+                s.currentTime = 0;
+            } catch (_) {}
+        });
     }
 
     init() {
@@ -103,8 +137,14 @@ class AudioEngine {
         if (!this.enabled) {
             this.setRainVolume(0);
             this.stopMenuMusic();
-        } else if (typeof appMode !== 'undefined' && ['MENU', 'LEVELS', 'SHOP', 'LOADING'].includes(appMode)) {
-            this.startMenuMusic();
+            this.stopAtlasTrack();
+            this.stopThunder();
+        } else if (typeof appMode !== 'undefined') {
+            if (['MENU', 'SHOP', 'LOADING'].includes(appMode)) {
+                this.startMenuMusic();
+            } else if (appMode === 'LEVELS' && this._atlasTrackSrc) {
+                this.playAtlasTrack(this._atlasTrackSrc);
+            }
         }
         return this.enabled;
     }
@@ -492,6 +532,8 @@ const MAP_QUOTES = [
 let loadedLevelCount = 10;
 let bestLevel1Stars = parseInt(localStorage.getItem('itf_l1_stars') || '0', 10);
 let highQuality = localStorage.getItem('vyothara_quality') !== 'balanced';
+let manualQualityChoice = localStorage.getItem('vyothara_quality_manual') === '1';
+let _perfFrames = 0, _perfLastCheck = 0, _lowFpsStreak = 0;
 
 let scene, camera, renderer;
 let ambientLight, sunLight, rimLight, lightningLight;
@@ -611,8 +653,8 @@ function updateViewportSize() {
     camera.updateProjectionMatrix();
 
     const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-    const maxDpr = isMobile ? 1.25 : 2;
-    renderer.setPixelRatio(highQuality ? Math.min(window.devicePixelRatio || 1, maxDpr) : 1);
+    const maxDpr = isMobile ? (highQuality ? 1.85 : 1.25) : (highQuality ? 2 : 1);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
     renderer.setSize(w, h);
 }
 
@@ -893,6 +935,7 @@ function clearBlastEffects() {
 function showLoadingThen(label, callback) {
     hideAllScreens();
     hud.classList.add('hidden');
+    audio.stopThunder();
     appMode = 'LOADING';
     ufoGroup.visible = false;
 
@@ -971,13 +1014,16 @@ function getPaperPropSVG(type) {
 }
 
 function renderPaperMap(scrollToBottom = true) {
-    const stepY = 230;
-    const topPadding = 190;
-    const bottomPadding = 170;
+    const stepY = window.innerHeight > 760 ? 275 : 230;
+    const halfView = Math.max(210, Math.round(window.innerHeight * 0.46));
+    const topPadding = halfView;
+    const bottomPadding = halfView;
     const totalHeight = topPadding + (loadedLevelCount - 1) * stepY + bottomPadding;
 
+    const svgW = Math.max(320, mapCanvas.clientWidth || window.innerWidth);
     mapCanvas.style.height = `${totalHeight}px`;
-    mapPathSvg.setAttribute('viewBox', `0 0 920 ${totalHeight}`);
+    mapPathSvg.setAttribute('viewBox', `0 0 ${svgW} ${totalHeight}`);
+    mapPathSvg.setAttribute('preserveAspectRatio', 'none');
     mapContentLayer.innerHTML = '';
 
     // Varied handcrafted horizontal alignments & organic tilts per chapter
@@ -991,20 +1037,35 @@ function renderPaperMap(scrollToBottom = true) {
         const xPct = xPattern[i % xPattern.length];
         const yPx = totalHeight - bottomPadding - i * stepY;
         const tilt = tiltPattern[i % tiltPattern.length];
-        points.push({ xPct, xSvg: (xPct / 100) * 920, yPx, tilt });
+        points.push({ xPct, xSvg: (xPct / 100) * svgW, yPx, tilt });
     }
 
     let d = `M ${points[0].xSvg} ${points[0].yPx}`;
     for (let i = 0; i < points.length - 1; i++) {
         const p0 = points[i], p1 = points[i + 1];
-        const midY = (p0.yPx + p1.yPx) * 0.5;
-        d += ` C ${p0.xSvg} ${midY}, ${p1.xSvg} ${midY}, ${p1.xSvg} ${p1.yPx}`;
+        const dx = p1.xSvg - p0.xSvg;
+        const cp1x = p0.xSvg + dx * 0.42;
+        const cp1y = p0.yPx - 28;
+        const cp2x = p1.xSvg - dx * 0.18;
+        const cp2y = p1.yPx + 68;
+        d += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p1.xSvg} ${p1.yPx}`;
     }
 
     mapPathSvg.innerHTML = `
-        <path d="${d}" fill="none" stroke="rgba(255,255,255,0.88)" stroke-width="20" stroke-linecap="round"/>
-        <path d="${d}" fill="none" stroke="#aebdca" stroke-width="3" stroke-dasharray="9 11" stroke-linecap="round"/>
+        <path d="${d}" fill="none" stroke="rgba(255,255,255,0.9)" stroke-width="18" stroke-linecap="round"/>
+        <path d="${d}" fill="none" stroke="#d49b3a" stroke-width="3.5" stroke-dasharray="10 10" stroke-linecap="round"/>
     `;
+
+    // Subtle scroll hint on the Atlas that fades out once the player scrolls
+    if (!document.getElementById('atlas-scroll-hint') && levelScreen) {
+        const hint = document.createElement('div');
+        hint.id = 'atlas-scroll-hint';
+        hint.textContent = '↑ SCROLL FOR MORE CHAPTERS';
+        levelScreen.appendChild(hint);
+        mapScrollContainer.addEventListener('scroll', () => {
+            hint.classList.add('is-hidden');
+        }, { once: true, passive: true });
+    }
 
     const topExpand = document.createElement('div');
     topExpand.className = 'map-top-expand';
@@ -1084,6 +1145,9 @@ function renderPaperMap(scrollToBottom = true) {
         }
 
         if (isUnlocked) {
+            card.addEventListener('mouseenter', () => {
+                if (appMode === 'LEVELS') focusAtlasCard(card);
+            });
             card.addEventListener('click', () => {
                 levelRetries = 0;
                 showLoadingThen(`ENTERING ${themeName.toUpperCase()}...`, () => startLevel(levelId, false));
@@ -1337,12 +1401,76 @@ function prewarmAllAtlasCards() {
     }
 }
 
+const ATLAS_LEVEL_PALETTES = {
+    level_1: { tint: 'rgba(42, 54, 74, 0.24)',   glow: 'rgba(148, 178, 214, 0.65)' }, // The Apocalypse
+    level_2: { tint: 'rgba(168, 128, 52, 0.22)', glow: 'rgba(250, 204, 21, 0.65)'  }, // The Time
+    level_3: { tint: 'rgba(116, 62, 168, 0.22)', glow: 'rgba(192, 132, 252, 0.65)' }, // The Imagination
+    level_4: { tint: 'rgba(72, 152, 214, 0.22)', glow: 'rgba(125, 211, 252, 0.70)' }, // The Winter
+    level_5: { tint: 'rgba(186, 98, 42, 0.22)',  glow: 'rgba(251, 146, 60, 0.65)'  }, // The Wasteland
+    level_6: { tint: 'rgba(156, 38, 56, 0.22)',  glow: 'rgba(248, 113, 113, 0.65)' }, // The End of the Line
+    level_7: { tint: 'rgba(214, 68, 134, 0.22)', glow: 'rgba(244, 114, 182, 0.70)' }, // The Valentine
+    level_8: { tint: 'rgba(42, 148, 88, 0.22)',  glow: 'rgba(74, 222, 128, 0.65)'  }, // The Canopy
+    level_9: { tint: 'rgba(224, 116, 64, 0.24)', glow: 'rgba(251, 191, 36, 0.70)'  }  // Happy Hour
+};
+
+function focusAtlasCard(card, playMusic = true) {
+    if (!card || !mapContentLayer) return;
+    const prev = mapContentLayer.querySelector('.map-card-node.atlas-focused');
+    if (prev !== card) {
+        if (prev) prev.classList.remove('atlas-focused');
+        card.classList.add('atlas-focused');
+
+        const lvlId = card.dataset.levelId;
+        const pal = ATLAS_LEVEL_PALETTES[lvlId] || ATLAS_LEVEL_PALETTES.level_1;
+        if (levelScreen) {
+            levelScreen.style.setProperty('--atlas-tint', pal.tint);
+            levelScreen.style.setProperty('--atlas-glow', pal.glow);
+        }
+    }
+
+    if (playMusic) {
+        const lvlId = card.dataset.levelId;
+        const entry = _mapPreviewCache[lvlId];
+        const src = entry && entry.level && entry.level.bgm ? entry.level.bgm.src : null;
+        if (src) {
+            audio.stopMenuMusic();
+            audio.playAtlasTrack(src);
+        }
+    }
+}
+
+function getCenteredAtlasCard() {
+    if (appMode !== 'LEVELS' || !mapScrollContainer || !mapContentLayer) return null;
+    const viewRect = mapScrollContainer.getBoundingClientRect();
+    const centerY = viewRect.top + viewRect.height * 0.5;
+
+    let bestCard = null;
+    let bestDist = Infinity;
+    const cards = mapContentLayer.querySelectorAll('.map-card-node.unlocked');
+    for (const card of cards) {
+        const r = card.getBoundingClientRect();
+        const cardCenterY = r.top + r.height * 0.5;
+        const dist = Math.abs(cardCenterY - centerY);
+        if (dist < bestDist) {
+            bestDist = dist;
+            bestCard = card;
+        }
+    }
+    return bestCard;
+}
+
+function updateAtlasMusic() {
+    const bestCard = getCenteredAtlasCard();
+    if (bestCard) focusAtlasCard(bestCard, true);
+}
+
 function openLevelMap() {
     const wasLoading = appMode === 'LOADING';
     hideAllScreens(wasLoading);
     hud.classList.add('hidden');
     audio.setRainVolume(0);
-    audio.startMenuMusic();
+    audio.stopMenuMusic();
+    audio.stopThunder();
     ufoGroup.visible = false;
     appMode = 'LEVELS';
     levelScreen.classList.remove('hidden');
@@ -1350,11 +1478,14 @@ function openLevelMap() {
     renderPaperMap(true);
     // Paint 1 frame on every card behind the loading screen so no card is ever black while scrolling
     prewarmAllAtlasCards();
+    requestAnimationFrame(() => requestAnimationFrame(updateAtlasMusic));
 }
 
 function openShopScreen() {
     hideAllScreens();
     hud.classList.add('hidden');
+    audio.stopAtlasTrack();
+    audio.startMenuMusic();
     appMode = 'SHOP';
     if (shopScreen) shopScreen.classList.remove('hidden');
     if (window.VyotharaShop) window.VyotharaShop.renderShop(() => buildUFO());
@@ -1362,6 +1493,7 @@ function openShopScreen() {
 
 function returnToMainMenuWithLoading() {
     audio.setRainVolume(0);
+    audio.stopAtlasTrack();
     if (activeLevel && activeLevel.bgm) activeLevel.bgm.pause();
     showLoadingThen('RETURNING TO TITLE...', () => {
         restoreMenuBackdrop();
@@ -1386,6 +1518,7 @@ function startLevel1(fromCheckpoint = false) {
 function startLevel(levelId, fromCheckpoint = false) {
     hideAllScreens();
     hud.classList.remove('hidden');
+    audio.stopAtlasTrack();
     if (levelId === 'level_0') {
         audio.startMenuMusic();
     } else {
@@ -1827,6 +1960,56 @@ function animate() {
         levelTime += dt;
         if (invulnTimer > 0) invulnTimer = Math.max(0, invulnTimer - dt);
 
+        // Real-time FPS check: downgrade to BALANCED only if device truly can't hold 45+ FPS
+        if (highQuality && !manualQualityChoice && levelTime > 2.0) {
+            const nowMs = performance.now();
+            if (_perfLastCheck === 0) _perfLastCheck = nowMs;
+            _perfFrames++;
+            const elapsedMs = nowMs - _perfLastCheck;
+            if (elapsedMs >= 1000) {
+                const fps = (_perfFrames * 1000) / elapsedMs;
+                _perfFrames = 0;
+                _perfLastCheck = nowMs;
+                _lowFpsStreak = fps < 45 ? _lowFpsStreak + 1 : 0;
+                if (_lowFpsStreak >= 3) {
+                    highQuality = false;
+                    _lowFpsStreak = 0;
+                    try { localStorage.setItem('vyothara_quality', 'balanced'); } catch (_) {}
+                    if (qualityToggleBtn) qualityToggleBtn.textContent = 'BALANCED';
+                    updateViewportSize();
+                }
+            }
+        } else {
+            _perfFrames = 0;
+            _perfLastCheck = 0;
+            _lowFpsStreak = 0;
+        }
+
+        // Real-time FPS check: downgrade to BALANCED only if device truly can't hold 45+ FPS
+        if (highQuality && !manualQualityChoice && levelTime > 2.0) {
+            const nowMs = performance.now();
+            if (_perfLastCheck === 0) _perfLastCheck = nowMs;
+            _perfFrames++;
+            const elapsedMs = nowMs - _perfLastCheck;
+            if (elapsedMs >= 1000) {
+                const fps = (_perfFrames * 1000) / elapsedMs;
+                _perfFrames = 0;
+                _perfLastCheck = nowMs;
+                _lowFpsStreak = fps < 45 ? _lowFpsStreak + 1 : 0;
+                if (_lowFpsStreak >= 3) {
+                    highQuality = false;
+                    _lowFpsStreak = 0;
+                    try { localStorage.setItem('vyothara_quality', 'balanced'); } catch (_) {}
+                    if (qualityToggleBtn) qualityToggleBtn.textContent = 'BALANCED';
+                    updateViewportSize();
+                }
+            }
+        } else {
+            _perfFrames = 0;
+            _perfLastCheck = 0;
+            _lowFpsStreak = 0;
+        }
+
         const inSafeTransition = activeLevel && typeof activeLevel.isSafeTransition === 'function' && activeLevel.isSafeTransition(levelTime);
         if (inSafeTransition) {
             // Smoothly hold UFO centered inside the cyclone funnel so it never hits the ceiling/floor
@@ -2213,10 +2396,30 @@ function bindEvents() {
     const unlockMenuAudio = () => {
         audio.init();
         enterAndroidFullscreenLandscape();
-        if (['MENU', 'LEVELS', 'SHOP'].includes(appMode)) {
+        if (['MENU', 'SHOP'].includes(appMode)) {
             audio.startMenuMusic();
+        } else if (appMode === 'LEVELS') {
+            updateAtlasMusic();
         }
     };
+
+    let _atlasMusicTimer = null;
+    let _atlasRafPending = false;
+    if (mapScrollContainer) {
+        mapScrollContainer.addEventListener('scroll', () => {
+            if (appMode !== 'LEVELS') return;
+            if (!_atlasRafPending) {
+                _atlasRafPending = true;
+                requestAnimationFrame(() => {
+                    _atlasRafPending = false;
+                    const c = getCenteredAtlasCard();
+                    if (c) focusAtlasCard(c, false);
+                });
+            }
+            clearTimeout(_atlasMusicTimer);
+            _atlasMusicTimer = setTimeout(updateAtlasMusic, 110);
+        }, { passive: true });
+    }
     window.addEventListener('pointerdown', enterAndroidFullscreenLandscape, { passive: true });
     window.addEventListener('click', unlockMenuAudio, { passive: true });
     window.addEventListener('touchend', unlockMenuAudio, { passive: true });
@@ -2272,7 +2475,12 @@ function bindEvents() {
     });
     qualityToggleBtn.addEventListener('click', () => {
         highQuality = !highQuality;
-        try { localStorage.setItem('vyothara_quality', highQuality ? 'high' : 'balanced'); } catch (_) {}
+        manualQualityChoice = true;
+        _lowFpsStreak = 0;
+        try {
+            localStorage.setItem('vyothara_quality', highQuality ? 'high' : 'balanced');
+            localStorage.setItem('vyothara_quality_manual', '1');
+        } catch (_) {}
         qualityToggleBtn.textContent = highQuality ? 'HIGH' : 'BALANCED';
         updateViewportSize();
     });
