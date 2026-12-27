@@ -771,10 +771,23 @@ window.VyotharaShop = (() => {
         renderShop(onEquipChange);
     }
 
+    function resetAll() {
+        state = {
+            coins: 0,
+            ownedUfos: ['classic'],
+            ownedFlames: ['amber'],
+            equippedUfo: 'classic',
+            equippedFlame: 'amber'
+        };
+        try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+        save();
+        updateCoinDisplays();
+    }
+
     return {
         UFOS, FLAMES,
         getCoins, addCoins,
         getEquippedUfo, getEquippedFlame,
-        buildUfoAssembly, updateCoinDisplays, renderShop, renderPreviews, setTab
+        buildUfoAssembly, updateCoinDisplays, renderShop, renderPreviews, setTab, resetAll
     };
 })();
