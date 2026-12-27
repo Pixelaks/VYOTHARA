@@ -2010,9 +2010,40 @@ function renderLiveLevelCard(levelId, targetCanvas, dt) {
     }
 }
 
+function enterAndroidFullscreenLandscape() {
+    if (!/Android/i.test(navigator.userAgent)) return;
+
+    const lockLandscape = () => {
+        if (screen.orientation && typeof screen.orientation.lock === 'function') {
+            screen.orientation.lock('landscape').catch(() => {});
+        }
+    };
+
+    const docEl = document.documentElement;
+    const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+    if (!isFs) {
+        const reqFs = docEl.requestFullscreen || docEl.webkitRequestFullscreen;
+        if (reqFs) {
+            try {
+                const p = reqFs.call(docEl, { navigationUI: 'hide' });
+                if (p && typeof p.then === 'function') {
+                    p.then(lockLandscape).catch(() => {});
+                } else {
+                    lockLandscape();
+                }
+            } catch (_) {
+                lockLandscape();
+            }
+        }
+    } else {
+        lockLandscape();
+    }
+}
+
 function bindEvents() {
     const unlockMenuAudio = () => {
         audio.init();
+        enterAndroidFullscreenLandscape();
         if (['MENU', 'LEVELS', 'SHOP'].includes(appMode)) {
             audio.startMenuMusic();
         }
@@ -2137,6 +2168,12 @@ function bindEvents() {
     window.addEventListener('orientationchange', () => {
         setTimeout(handleViewportChange, 180);
     });
+    document.addEventListener('fullscreenchange', () => {
+        setTimeout(handleViewportChange, 120);
+    });
+    document.addEventListener('webkitfullscreenchange', () => {
+        setTimeout(handleViewportChange, 120);
+    });
 }
 
 function playIntro() {
@@ -2150,8 +2187,9 @@ function playIntro() {
         done = true;
         timers.forEach(clearTimeout);
 
-        // Unlock browser audio immediately inside the user's tap/key gesture
+        // Unlock browser audio & enter Android landscape fullscreen on first tap
         audio.init();
+        enterAndroidFullscreenLandscape();
         audio.startMenuMusic();
 
         screen.classList.add('out');                 // 1. fade to full black
