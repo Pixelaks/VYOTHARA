@@ -2217,6 +2217,7 @@ function bindEvents() {
             audio.startMenuMusic();
         }
     };
+    window.addEventListener('pointerdown', enterAndroidFullscreenLandscape, { passive: true });
     window.addEventListener('click', unlockMenuAudio, { passive: true });
     window.addEventListener('touchend', unlockMenuAudio, { passive: true });
     window.addEventListener('keydown', unlockMenuAudio, { passive: true });
@@ -2276,17 +2277,50 @@ function bindEvents() {
         updateViewportSize();
     });
     document.getElementById('reset-progress-btn').addEventListener('click', () => {
-        bestLevel1Stars = 0;
-        localStorage.removeItem('itf_l1_stars');
-        localStorage.removeItem('vyothara_last_level');
-        for (let i = 1; i <= Math.max(loadedLevelCount, 20); i++) {
-            localStorage.removeItem(`itf_level_${i}_stars`);
-            localStorage.removeItem(`itf_level_${i}_unbroken`);
-        }
-        currentLevelId = 'level_1';
-        const btn = document.getElementById('reset-progress-btn');
-        btn.textContent = 'CLEARED';
-        setTimeout(() => { btn.textContent = 'RESET STARS'; }, 1400);
+        if (document.getElementById('reset-warning-modal')) return;
+
+        const overlay = document.createElement('div');
+        overlay.id = 'reset-warning-modal';
+        overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(6,10,18,0.82);backdrop-filter:blur(6px);padding:20px;';
+        overlay.innerHTML = `
+            <div style="max-width:380px;width:100%;background:linear-gradient(160deg,#181f2e,#0d121c);border:1.5px solid rgba(250,204,21,0.45);border-radius:14px;padding:24px 22px;text-align:center;color:#f1f5f9;box-shadow:0 20px 50px rgba(0,0,0,0.65);font-family:inherit;">
+                <div style="font-size:11px;letter-spacing:0.22em;color:#f87171;font-weight:700;margin-bottom:6px;">WARNING</div>
+                <div style="font-size:20px;font-weight:800;letter-spacing:0.08em;color:#fef08a;margin-bottom:12px;">RESET ALL PROGRESS?</div>
+                <p style="font-size:13px;line-height:1.55;color:#cbd5e1;margin:0 0 20px;">
+                    This will permanently erase all level stars, Unbroken awards, coins, purchased UFOs, and thruster flames. This cannot be undone.
+                </p>
+                <div style="display:flex;gap:10px;justify-content:center;">
+                    <button id="reset-cancel-btn" style="flex:1;padding:11px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.22);background:rgba(255,255,255,0.08);color:#e2e8f0;font-weight:700;letter-spacing:0.08em;cursor:pointer;">CANCEL</button>
+                    <button id="reset-confirm-btn" style="flex:1;padding:11px 14px;border-radius:8px;border:1px solid #ef4444;background:linear-gradient(135deg,#dc2626,#991b1b);color:#fff;font-weight:800;letter-spacing:0.08em;cursor:pointer;">RESET ALL</button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(overlay);
+
+        overlay.querySelector('#reset-cancel-btn').addEventListener('click', () => overlay.remove());
+        overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
+
+        overlay.querySelector('#reset-confirm-btn').addEventListener('click', () => {
+            bestLevel1Stars = 0;
+            localStorage.removeItem('itf_l1_stars');
+            localStorage.removeItem('vyothara_last_level');
+            localStorage.removeItem('vyothara_tutorial_done');
+            for (let i = 1; i <= Math.max(loadedLevelCount, 20); i++) {
+                localStorage.removeItem(`itf_level_${i}_stars`);
+                localStorage.removeItem(`itf_level_${i}_unbroken`);
+            }
+            if (window.VyotharaShop && typeof window.VyotharaShop.resetAll === 'function') {
+                window.VyotharaShop.resetAll();
+            }
+            buildUFO();
+            currentLevelId = 'level_1';
+            overlay.remove();
+
+            const btn = document.getElementById('reset-progress-btn');
+            const prevLabel = btn.textContent;
+            btn.textContent = 'ALL CLEARED';
+            setTimeout(() => { btn.textContent = prevLabel; }, 1600);
+        });
     });
     document.getElementById('privacy-btn').addEventListener('click', () => {
         hideAllScreens(); privacyScreen.classList.remove('hidden');
@@ -2320,16 +2354,100 @@ function bindEvents() {
         pauseScreen.classList.remove('hidden');
     };
 
-    // Android Back Button -> open Pause panel instead of leaving/rotating
+    let _lastMenuBackAt = 0;
+    const showExitToast = () => {
+        let toast = document.getElementById('android-exit-toast');
+        if (!toast) {
+            toast = document.createElement('div');
+            toast.id = 'android-exit-toast';
+            toast.textContent = 'Press back again to exit';
+            toast.style.cssText = 'position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:10000;'
+                + 'background:rgba(10,14,24,0.9);color:#f8fafc;border:1px solid rgba(255,255,255,0.22);'
+                + 'padding:9px 18px;border-radius:999px;font-size:13px;letter-spacing:0.06em;'
+                + 'pointer-events:none;opacity:0;transition:opacity 0.2s ease;box-shadow:0 8px 24px rgba(0,0,0,0.45);';
+            document.body.appendChild(toast);
+        }
+        toast.style.opacity = '1';
+        clearTimeout(toast._hideTimer);
+        toast._hideTimer = setTimeout(() => { toast.style.opacity = '0'; }, 1800);
+    };
+
+    const pushBackGuard = () => {
+        try { history.pushState({ vyotharaGuard: true }, ''); } catch (_) {}
+    };
+
+    // Android Back Button -> contextual navigation across all screens
     window.addEventListener('popstate', () => {
+        // 1. Close Reset Warning modal if open
+        const resetModal = document.getElementById('reset-warning-modal');
+        if (resetModal) {
+            resetModal.remove();
+            pushBackGuard();
+            return;
+        }
+
+        // 2. Gameplay -> Pause; Pause -> Resume
         if (appMode === 'PLAYING' || appMode === 'READY') {
             openPausePanel();
-            try { history.pushState({ vyotharaGame: true }, ''); } catch (_) {}
-        } else if (appMode === 'PAUSED') {
+            pushBackGuard();
+            return;
+        }
+        if (appMode === 'PAUSED') {
             pauseScreen.classList.add('hidden');
             enterAndroidFullscreenLandscape();
             appMode = 'PLAYING';
+            pushBackGuard();
+            return;
         }
+
+        // 3. Shop -> World Atlas
+        if (appMode === 'SHOP') {
+            openLevelMap();
+            pushBackGuard();
+            return;
+        }
+
+        // 4. World Atlas -> Main Menu
+        if (appMode === 'LEVELS') {
+            returnToMainMenuWithLoading();
+            pushBackGuard();
+            return;
+        }
+
+        // 5. Crash / Victory -> World Atlas
+        if (appMode === 'CRASHED' || appMode === 'VICTORY') {
+            returnToAtlasWithLoading();
+            pushBackGuard();
+            return;
+        }
+
+        // 6. Options / Privacy / Quit sub-screens -> Main Menu
+        const inMenuSubscreen = !optionsScreen.classList.contains('hidden')
+            || !privacyScreen.classList.contains('hidden')
+            || !quitScreen.classList.contains('hidden');
+        if (inMenuSubscreen) {
+            hideAllScreens();
+            menuScreen.classList.remove('hidden');
+            pushBackGuard();
+            return;
+        }
+
+        // 7. Main Menu -> Double-press Back within 2s to exit
+        if (appMode === 'MENU') {
+            const now = Date.now();
+            if (now - _lastMenuBackAt < 2000) {
+                try { window.close(); } catch (_) {}
+                history.back();
+                return;
+            }
+            _lastMenuBackAt = now;
+            showExitToast();
+            pushBackGuard();
+            return;
+        }
+
+        // Ignore back during LOADING / OUTRO / EXPLODING
+        pushBackGuard();
     });
 
     // If Android Back exited fullscreen during gameplay, pause instead of letting the player crash
@@ -2439,6 +2557,7 @@ function playIntro() {
 }
 
 window.addEventListener('load', () => {
+    try { history.pushState({ vyotharaGuard: true }, ''); } catch (_) {}
     if (localStorage.getItem('vyothara_sound') === '0') {
         audio.enabled = false;
     }
