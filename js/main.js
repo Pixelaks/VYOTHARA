@@ -544,7 +544,7 @@ const OUTRO_CAM_LOOK = new THREE.Vector3(24.0, 0.8, 0.0);
 
 const LEVEL_THEMES = [
     'The Apocalypse', 'The Time', 'The Imagination', 'The Winter', 'The Wasteland',
-    'The End of the Line', 'The Valentine', 'The Canopy', 'Happy Hour', 'Solar Ruin',
+    'The End of the Line', 'The Valentine', 'The Canopy', 'Happy Hour', 'Space',
     'Void Corridor', 'Crystal Storm', 'Echoes of Dusk', 'Astral Rift', 'Silent Horizon'
 ];
 let currentLevelId = localStorage.getItem('vyothara_last_level') || 'level_1';
@@ -1151,7 +1151,9 @@ function renderPaperMap(scrollToBottom = true) {
                                         ? `<canvas id="canopy-live-preview" width="320" height="146"></canvas>`
                                         : (levelNum === 9
                                             ? `<canvas id="happyhour-live-preview" width="320" height="146"></canvas>`
-                                            : getLevelCardArtSVG(i)))))))));
+                                            : (levelNum === 10
+                                                ? `<canvas id="space-live-preview" width="320" height="146"></canvas>`
+                                                : getLevelCardArtSVG(i))))))))));
 
         card.innerHTML = `
             <div class="torn-paper-shell">
@@ -1434,7 +1436,8 @@ const ATLAS_PREVIEWS = [
     ['level_6', 'endoftheline-live-preview'],
     ['level_7', 'valentine-live-preview'],
     ['level_8', 'canopy-live-preview'],
-    ['level_9', 'happyhour-live-preview']
+    ['level_9', 'happyhour-live-preview'],
+    ['level_10', 'space-live-preview']
 ];
 
 function prewarmAllAtlasCards() {
@@ -1452,8 +1455,9 @@ const ATLAS_LEVEL_PALETTES = {
     level_5: { tint: 'rgba(186, 98, 42, 0.22)',  glow: 'rgba(251, 146, 60, 0.68)'  }, // The Wasteland
     level_6: { tint: 'rgba(156, 38, 56, 0.22)',  glow: 'rgba(248, 113, 113, 0.68)' }, // The End of the Line
     level_7: { tint: 'rgba(214, 68, 134, 0.22)', glow: 'rgba(244, 114, 182, 0.72)' }, // The Valentine
-    level_8: { tint: 'rgba(42, 148, 88, 0.22)',  glow: 'rgba(74, 222, 128, 0.68)'  }, // The Canopy
-    level_9: { tint: 'rgba(224, 116, 64, 0.24)', glow: 'rgba(251, 191, 36, 0.72)'  }  // Happy Hour
+    level_8:  { tint: 'rgba(42, 148, 88, 0.22)',  glow: 'rgba(74, 222, 128, 0.68)'  }, // The Canopy
+    level_9:  { tint: 'rgba(224, 116, 64, 0.24)', glow: 'rgba(251, 191, 36, 0.72)'  }, // Happy Hour
+    level_10: { tint: 'rgba(28, 42, 108, 0.26)',  glow: 'rgba(122, 174, 255, 0.74)' }  // Space
 };
 
 let _focusedAtlasLevelId = null;
@@ -1596,7 +1600,8 @@ function startLevel(levelId, fromCheckpoint = false) {
     }
     clearBlastEffects();
 
-    if (currentLevelId !== levelId || !activeLevel) {
+    const loadedId = activeLevel && activeLevel.constructor && activeLevel.constructor.META && activeLevel.constructor.META.id;
+    if (loadedId !== levelId || !activeLevel) {
         if (activeLevel) {
             if (typeof activeLevel.destroy === 'function') activeLevel.destroy();
             else {
@@ -1671,18 +1676,24 @@ function startLevel(levelId, fromCheckpoint = false) {
     audio.setRainVolume(currentLevelId === 'level_1' && levelTime >= 18 ? 0.06 : 0);
 }
 
+function getUfoPhysics() {
+    const ufo = window.VyotharaShop && window.VyotharaShop.getEquippedUfo();
+    return (ufo && ufo.physics) || { gravity: -13.2, boost: 5.4, maxFall: -7.8, maxRise: 6.4 };
+}
+
 function triggerBoost() {
+    const phys = getUfoPhysics();
     if (appMode === 'READY' || appMode === 'TUTORIAL_FREEZE') {
         appMode = 'PLAYING';
         tapPrompt.classList.add('hidden');
         hideTutorialPrompt();
-        ufoVelY = 5.4;
+        ufoVelY = phys.boost;
         thrusterFlare = 1.0;
         audio.playThrust();
         return;
     }
     if (appMode === 'PLAYING') {
-        ufoVelY = 5.4;
+        ufoVelY = phys.boost;
         thrusterFlare = 1.0;
         audio.playThrust();
     }
@@ -2062,39 +2073,15 @@ function animate() {
             _lowFpsStreak = 0;
         }
 
-        // Real-time FPS check: downgrade to BALANCED only if device truly can't hold 45+ FPS
-        if (highQuality && !manualQualityChoice && levelTime > 2.0) {
-            const nowMs = performance.now();
-            if (_perfLastCheck === 0) _perfLastCheck = nowMs;
-            _perfFrames++;
-            const elapsedMs = nowMs - _perfLastCheck;
-            if (elapsedMs >= 1000) {
-                const fps = (_perfFrames * 1000) / elapsedMs;
-                _perfFrames = 0;
-                _perfLastCheck = nowMs;
-                _lowFpsStreak = fps < 45 ? _lowFpsStreak + 1 : 0;
-                if (_lowFpsStreak >= 3) {
-                    highQuality = false;
-                    _lowFpsStreak = 0;
-                    try { localStorage.setItem('vyothara_quality', 'balanced'); } catch (_) {}
-                    if (qualityToggleBtn) qualityToggleBtn.textContent = 'BALANCED';
-                    updateViewportSize();
-                }
-            }
-        } else {
-            _perfFrames = 0;
-            _perfLastCheck = 0;
-            _lowFpsStreak = 0;
-        }
-
         const inSafeTransition = activeLevel && typeof activeLevel.isSafeTransition === 'function' && activeLevel.isSafeTransition(levelTime);
         if (inSafeTransition) {
             // Smoothly hold UFO centered inside the cyclone funnel so it never hits the ceiling/floor
             ufoVelY = 0;
             ufoY += (0.2 - ufoY) * Math.min(1, dt * 4.5);
         } else {
-            ufoVelY += -13.2 * dt;
-            ufoVelY = Math.max(-7.8, Math.min(6.4, ufoVelY));
+            const phys = getUfoPhysics();
+            ufoVelY += phys.gravity * dt;
+            ufoVelY = Math.max(phys.maxFall, Math.min(phys.maxRise, ufoVelY));
             ufoY += ufoVelY * dt;
         }
         ufoGroup.position.y = ufoY;
