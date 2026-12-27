@@ -111,11 +111,56 @@
     <!-- LOADING SCREEN -->
     <div id="loading-screen" class="screen hidden">
         <div class="loading-ambient-glow"></div>
-        <div class="loading-astrolabe">
-            <div class="astro-ring astro-outer"></div>
-            <div class="astro-ring astro-mid"></div>
-            <div class="astro-ring astro-inner"></div>
-            <div class="loading-emblem"></div>
+        <div class="loading-ufo-stage" aria-hidden="true">
+            <svg class="loading-ufo-svg" viewBox="0 0 180 120" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                    <linearGradient id="ufoHullTop" x1="30" y1="42" x2="150" y2="66" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stop-color="#e2edf7"/>
+                        <stop offset="50%" stop-color="#9fb4c7"/>
+                        <stop offset="100%" stop-color="#5d7285"/>
+                    </linearGradient>
+                    <linearGradient id="ufoHullBot" x1="40" y1="60" x2="140" y2="78" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stop-color="#4e6070"/>
+                        <stop offset="100%" stop-color="#222d38"/>
+                    </linearGradient>
+                    <radialGradient id="ufoDome" cx="50%" cy="35%" r="65%">
+                        <stop offset="0%" stop-color="#a5f3fc" stop-opacity="0.95"/>
+                        <stop offset="55%" stop-color="#38bdf8" stop-opacity="0.55"/>
+                        <stop offset="100%" stop-color="#0f172a" stop-opacity="0.92"/>
+                    </radialGradient>
+                    <linearGradient id="ufoBeam" x1="90" y1="74" x2="90" y2="118" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stop-color="#6ee7ff" stop-opacity="0.72"/>
+                        <stop offset="60%" stop-color="#38bdf8" stop-opacity="0.22"/>
+                        <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+                    </linearGradient>
+                </defs>
+
+                <!-- Glowing Thruster / Tractor Beam -->
+                <polygon class="ufo-beam" points="72,74 108,74 128,118 52,118" fill="url(#ufoBeam)"/>
+
+                <!-- Floating UFO Body -->
+                <g class="ufo-craft">
+                    <!-- Glass Dome -->
+                    <path d="M58 50 C58 26, 122 26, 122 50 Z" fill="url(#ufoDome)" stroke="#bae6fd" stroke-width="1.5" stroke-opacity="0.7"/>
+                    <!-- Dome Highlight -->
+                    <path d="M68 42 C72 32, 86 29, 95 31" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" stroke-opacity="0.75"/>
+
+                    <!-- Lower Hull -->
+                    <ellipse cx="90" cy="64" rx="46" ry="11" fill="url(#ufoHullBot)"/>
+                    <!-- Upper Saucer Rim -->
+                    <ellipse cx="90" cy="56" rx="64" ry="14" fill="url(#ufoHullTop)" stroke="#e2e8f0" stroke-width="1.2" stroke-opacity="0.5"/>
+                    <!-- Thruster Nozzle -->
+                    <ellipse cx="90" cy="72" rx="18" ry="4.5" fill="#7dd3fc"/>
+
+                    <!-- Pulsing Rim Telemetry Lights -->
+                    <circle class="ufo-light l1" cx="42" cy="57" r="3.4" fill="#6ee7ff"/>
+                    <circle class="ufo-light l2" cx="64" cy="62" r="3.4" fill="#fde047"/>
+                    <circle class="ufo-light l3" cx="90" cy="64" r="3.6" fill="#6ee7ff"/>
+                    <circle class="ufo-light l4" cx="116" cy="62" r="3.4" fill="#fde047"/>
+                    <circle class="ufo-light l5" cx="138" cy="57" r="3.4" fill="#6ee7ff"/>
+                </g>
+            </svg>
+            <div class="loading-ufo-shadow"></div>
         </div>
         <div class="loading-label" id="loading-label">CHARTING THE REALMS...</div>
         <div class="loading-bar-track">
