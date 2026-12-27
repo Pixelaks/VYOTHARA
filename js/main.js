@@ -1404,6 +1404,7 @@ function updateHUD() {
 }
 
 function hideAllScreens(keepLoading = false) {
+    if (container) container.style.visibility = 'visible';
     menuScreen.classList.add('hidden');
     if (!keepLoading) loadingScreen.classList.add('hidden');
     levelScreen.classList.add('hidden');
@@ -1444,34 +1445,57 @@ function prewarmAllAtlasCards() {
 }
 
 const ATLAS_LEVEL_PALETTES = {
-    level_1: { tint: 'rgba(42, 54, 74, 0.24)',   glow: 'rgba(148, 178, 214, 0.65)' }, // The Apocalypse
-    level_2: { tint: 'rgba(168, 128, 52, 0.22)', glow: 'rgba(250, 204, 21, 0.65)'  }, // The Time
-    level_3: { tint: 'rgba(116, 62, 168, 0.22)', glow: 'rgba(192, 132, 252, 0.65)' }, // The Imagination
-    level_4: { tint: 'rgba(72, 152, 214, 0.22)', glow: 'rgba(125, 211, 252, 0.70)' }, // The Winter
-    level_5: { tint: 'rgba(186, 98, 42, 0.22)',  glow: 'rgba(251, 146, 60, 0.65)'  }, // The Wasteland
-    level_6: { tint: 'rgba(156, 38, 56, 0.22)',  glow: 'rgba(248, 113, 113, 0.65)' }, // The End of the Line
-    level_7: { tint: 'rgba(214, 68, 134, 0.22)', glow: 'rgba(244, 114, 182, 0.70)' }, // The Valentine
-    level_8: { tint: 'rgba(42, 148, 88, 0.22)',  glow: 'rgba(74, 222, 128, 0.65)'  }, // The Canopy
-    level_9: { tint: 'rgba(224, 116, 64, 0.24)', glow: 'rgba(251, 191, 36, 0.70)'  }  // Happy Hour
+    level_1: { tint: 'rgba(42, 54, 74, 0.24)',   glow: 'rgba(148, 178, 214, 0.68)' }, // The Apocalypse
+    level_2: { tint: 'rgba(168, 128, 52, 0.22)', glow: 'rgba(250, 204, 21, 0.68)'  }, // The Time
+    level_3: { tint: 'rgba(116, 62, 168, 0.22)', glow: 'rgba(192, 132, 252, 0.68)' }, // The Imagination
+    level_4: { tint: 'rgba(72, 152, 214, 0.22)', glow: 'rgba(125, 211, 252, 0.72)' }, // The Winter
+    level_5: { tint: 'rgba(186, 98, 42, 0.22)',  glow: 'rgba(251, 146, 60, 0.68)'  }, // The Wasteland
+    level_6: { tint: 'rgba(156, 38, 56, 0.22)',  glow: 'rgba(248, 113, 113, 0.68)' }, // The End of the Line
+    level_7: { tint: 'rgba(214, 68, 134, 0.22)', glow: 'rgba(244, 114, 182, 0.72)' }, // The Valentine
+    level_8: { tint: 'rgba(42, 148, 88, 0.22)',  glow: 'rgba(74, 222, 128, 0.68)'  }, // The Canopy
+    level_9: { tint: 'rgba(224, 116, 64, 0.24)', glow: 'rgba(251, 191, 36, 0.72)'  }  // Happy Hour
 };
+
+let _focusedAtlasLevelId = null;
+
+function ensureAtlasTintLayer() {
+    let layer = document.getElementById('atlas-tint-layer');
+    if (!layer && levelScreen) {
+        layer = document.createElement('div');
+        layer.id = 'atlas-tint-layer';
+        levelScreen.appendChild(layer);
+    }
+    return layer;
+}
 
 function focusAtlasCard(card, playMusic = true) {
     if (!card || !mapContentLayer) return;
+    const lvlId = card.dataset.levelId;
+    const pal = ATLAS_LEVEL_PALETTES[lvlId] || ATLAS_LEVEL_PALETTES.level_1;
     const prev = mapContentLayer.querySelector('.map-card-node.atlas-focused');
+
     if (prev !== card) {
         if (prev) prev.classList.remove('atlas-focused');
+        card.style.setProperty('--card-accent', pal.glow);
         card.classList.add('atlas-focused');
+        _focusedAtlasLevelId = lvlId;
 
-        const lvlId = card.dataset.levelId;
-        const pal = ATLAS_LEVEL_PALETTES[lvlId] || ATLAS_LEVEL_PALETTES.level_1;
-        if (levelScreen) {
-            levelScreen.style.setProperty('--atlas-tint', pal.tint);
-            levelScreen.style.setProperty('--atlas-glow', pal.glow);
+        // Smooth CSS background-color transition on the isolated tint overlay (zero card reflow)
+        const tintLayer = ensureAtlasTintLayer();
+        if (tintLayer) {
+            tintLayer.style.backgroundColor = pal.tint;
+        }
+
+        // Mount the dedicated 60 FPS WebGL preview canvas straight into this card (zero drawImage copy)
+        const artBox = card.querySelector('.map-card-art');
+        const liveCanvas = getAtlasPreviewRenderer().domElement;
+        if (artBox && liveCanvas.parentNode !== artBox) {
+            renderFocusedAtlasCard(0.016);
+            artBox.appendChild(liveCanvas);
         }
     }
 
     if (playMusic) {
-        const lvlId = card.dataset.levelId;
         const entry = _mapPreviewCache[lvlId];
         const src = entry && entry.level && entry.level.bgm ? entry.level.bgm.src : null;
         if (src) {
@@ -1512,6 +1536,7 @@ function updateAtlasMusic() {
 function openLevelMap() {
     const wasLoading = appMode === 'LOADING';
     hideAllScreens(wasLoading);
+    if (container) container.style.visibility = 'hidden';
     hud.classList.add('hidden');
     audio.setRainVolume(0);
     audio.stopMenuMusic();
@@ -2343,23 +2368,9 @@ function animate() {
         renderer.render(scene, camera);
     }
 
-    // Smooth Atlas previews: pause WebGL-to-2D readbacks while scrolling so mobile swipe stays locked at 60 FPS
-    if (appMode === 'LEVELS' && !_atlasIsScrolling && _atlasCanvasRefs.length) {
-        const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-        _atlasPreviewTick += dt;
-        if (!isMobile || _atlasPreviewTick >= 0.033) {
-            const stepDt = isMobile ? _atlasPreviewTick : dt;
-            _atlasPreviewTick = 0;
-            const scrollTop = mapScrollContainer.scrollTop;
-            const scrollBot = scrollTop + mapScrollContainer.clientHeight;
-            for (let i = 0; i < _atlasCanvasRefs.length; i++) {
-                const item = _atlasCanvasRefs[i];
-                if (isMobile && !item.card.classList.contains('atlas-focused')) continue;
-                if (item.y + 180 >= scrollTop && item.y - 180 <= scrollBot) {
-                    renderLiveLevelCard(item.lvlId, item.canvas, stepDt);
-                }
-            }
-        }
+    // Direct 60 FPS WebGL preview inside the focused Atlas card (zero drawImage stalls)
+    if (appMode === 'LEVELS' && _focusedAtlasLevelId) {
+        renderFocusedAtlasCard(dt);
     }
 }
 
@@ -2468,33 +2479,56 @@ async function preloadAllGameAssets() {
     _setBootProgress(100, 'REALMS READY');
 }
 
+let _atlasPreviewRenderer = null;
+let _atlasPreviewCam = null;
+
+function getAtlasPreviewRenderer() {
+    if (!_atlasPreviewRenderer) {
+        _atlasPreviewRenderer = new THREE.WebGLRenderer({
+            antialias: false,
+            alpha: false,
+            powerPreference: 'high-performance'
+        });
+        _atlasPreviewRenderer.setPixelRatio(1);
+        _atlasPreviewRenderer.setSize(320, 146, false);
+        _atlasPreviewRenderer.domElement.className = 'atlas-live-webgl-canvas';
+    }
+    if (!_atlasPreviewCam) {
+        _atlasPreviewCam = new THREE.PerspectiveCamera(50, 320 / 146, 0.1, 140);
+    }
+    return _atlasPreviewRenderer;
+}
+
+function renderFocusedAtlasCard(dt) {
+    if (!_focusedAtlasLevelId) return;
+    const entry = ensureAtlasPreviewScene(_focusedAtlasLevelId);
+    if (!entry || !entry.level) return;
+
+    const r = getAtlasPreviewRenderer();
+    entry.level.update(dt, totalTime, 'LEVELS', 0, 0, 0);
+    _atlasPreviewCam.position.set(
+        FIXED_CAM_POS.x + Math.sin(totalTime * 0.28) * 1.1,
+        FIXED_CAM_POS.y + Math.cos(totalTime * 0.22) * 0.45,
+        FIXED_CAM_POS.z
+    );
+    _atlasPreviewCam.lookAt(FIXED_CAM_LOOK);
+    r.render(entry.scene, _atlasPreviewCam);
+}
+
+// Used once during prewarm to paint crisp static thumbnails on unfocused cards
 function renderLiveLevelCard(levelId, targetCanvas, dt) {
+    const entry = ensureAtlasPreviewScene(levelId);
+    if (!entry || !entry.level) return;
+
+    const r = getAtlasPreviewRenderer();
+    entry.level.update(dt, totalTime, 'LEVELS', 0, 0, 0);
+    _atlasPreviewCam.position.copy(FIXED_CAM_POS);
+    _atlasPreviewCam.lookAt(FIXED_CAM_LOOK);
+    r.render(entry.scene, _atlasPreviewCam);
+
     const pCtx = targetCanvas.getContext('2d');
-
-    // Always use a dedicated, clean 3D preview scene (never the finished/outro gameplay scene)
-    ensureAtlasPreviewScene(levelId);
-
-    const entry = _mapPreviewCache[levelId];
-    if (entry && entry.level) {
-        entry.level.update(dt, totalTime, 'LEVELS', 0, 0, 0);
-        const pw = targetCanvas.width, ph = targetCanvas.height;
-        const dpr = renderer.getPixelRatio();
-        const prevAspect = camera.aspect;
-        camera.aspect = pw / ph;
-        camera.updateProjectionMatrix();
-
-        renderer.setScissorTest(true);
-        renderer.setViewport(0, 0, pw / dpr, ph / dpr);
-        renderer.setScissor(0, 0, pw / dpr, ph / dpr);
-        renderer.render(entry.scene, camera);
-        renderer.setScissorTest(false);
-        renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
-
-        const srcY = renderer.domElement.height - ph;
-        pCtx.drawImage(renderer.domElement, 0, srcY, pw, ph, 0, 0, pw, ph);
-
-        camera.aspect = prevAspect;
-        camera.updateProjectionMatrix();
+    if (pCtx) {
+        pCtx.drawImage(r.domElement, 0, 0, targetCanvas.width, targetCanvas.height);
     }
 }
 
