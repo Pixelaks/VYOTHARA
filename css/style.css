@@ -3230,16 +3230,86 @@ html, body {
     contain: layout style;
 }
 
-/* Replace heavy offscreen drop-shadow filters on touch devices with GPU-cheap box-shadow */
+/* Keep soft per-chapter glow on touch devices */
 @media (pointer: coarse), (max-width: 960px) {
     .map-card-node.unlocked.atlas-focused {
-        filter: none !important;
+        filter: drop-shadow(0 12px 22px rgba(0, 0, 0, 0.28)) drop-shadow(0 0 20px var(--card-accent, rgba(250, 204, 21, 0.68))) !important;
+    }
+}
+
+/* === DIRECT 60 FPS ATLAS LIVE CARD + COMPOSITOR-ONLY SMOOTH SCROLL === */
+.map-card-art {
+    position: relative;
+}
+
+.atlas-live-webgl-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    z-index: 1;
+    pointer-events: none;
+}
+
+.card-chapter-badge {
+    position: relative;
+    z-index: 2;
+}
+
+/* Isolated tint layer so changing level tint never recalculates styles on cards */
+#level-screen::after {
+    display: none !important;
+}
+
+#atlas-tint-layer {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 1;
+    background-color: rgba(42, 54, 74, 0.24);
+    transition: background-color 0.65s ease;
+    /* Soft center-only radial glow that fades cleanly to transparent at the edges */
+    -webkit-mask-image: radial-gradient(circle at 50% 50%, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.5) 42%, transparent 72%);
+    mask-image: radial-gradient(circle at 50% 50%, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.5) 42%, transparent 72%);
+}
+
+.map-card-node.unlocked.atlas-focused {
+    filter: drop-shadow(0 14px 28px rgba(0, 0, 0, 0.30)) drop-shadow(0 0 22px var(--card-accent, rgba(250, 204, 21, 0.68))) !important;
+}
+
+.map-card-node.unlocked.atlas-focused .card-chapter-badge::after {
+    color: var(--card-accent, #fde047);
+}
+
+/* Animate ONLY GPU-composited transform & opacity on cards (zero paint during scroll) */
+.map-card-node.unlocked {
+    transition:
+        transform 0.18s cubic-bezier(0.22, 1.2, 0.36, 1),
+        opacity 0.16s ease !important;
+}
+
+#map-canvas {
+    transform: translateZ(0);
+}
+
+/* Eliminate full-screen animated mist & backdrop-filter overdraw during mobile scroll */
+@media (pointer: coarse), (max-width: 960px) {
+    #level-screen .mist-band {
+        display: none !important;
+    }
+
+    #level-screen .map-topbar,
+    #level-screen .paper-btn {
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+    }
+
+    #map-scroll-container {
+        will-change: auto;
     }
 
     .map-card-node.unlocked.atlas-focused .torn-paper-shell {
-        box-shadow:
-            0 0 0 2px var(--atlas-glow),
-            0 14px 28px rgba(0, 0, 0, 0.32),
-            0 0 20px var(--atlas-glow) !important;
+        box-shadow: none !important;
     }
 }
