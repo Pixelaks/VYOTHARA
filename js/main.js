@@ -99,6 +99,7 @@ class AudioEngine {
 
     toggle() {
         this.enabled = !this.enabled;
+        try { localStorage.setItem('vyothara_sound', this.enabled ? '1' : '0'); } catch (_) {}
         if (!this.enabled) {
             this.setRainVolume(0);
             this.stopMenuMusic();
@@ -476,7 +477,9 @@ const LEVEL_THEMES = [
     'The End of the Line', 'The Valentine', 'The Canopy', 'Happy Hour', 'Solar Ruin',
     'Void Corridor', 'Crystal Storm', 'Echoes of Dusk', 'Astral Rift', 'Silent Horizon'
 ];
-let currentLevelId = 'level_1';
+let currentLevelId = localStorage.getItem('vyothara_last_level') || 'level_1';
+let runHadCrash = false;
+let pendingAtlasCelebration = null;
 const MAP_QUOTES = [
     '"Every ending is a quiet doorway."',
     '"Through ash and thunder, the horizon still waits."',
@@ -488,7 +491,7 @@ const MAP_QUOTES = [
 
 let loadedLevelCount = 10;
 let bestLevel1Stars = parseInt(localStorage.getItem('itf_l1_stars') || '0', 10);
-let highQuality = true;
+let highQuality = localStorage.getItem('vyothara_quality') !== 'balanced';
 
 let scene, camera, renderer;
 let ambientLight, sunLight, rimLight, lightningLight;
@@ -902,8 +905,12 @@ function showLoadingThen(label, callback) {
     setTimeout(() => { loadingBarFill.style.width = '88%'; }, 520);
     setTimeout(() => { loadingBarFill.style.width = '100%'; }, 880);
     setTimeout(() => {
-        loadingScreen.classList.add('hidden');
         callback();
+        requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+                loadingScreen.classList.add('hidden');
+            });
+        });
     }, 1050);
 }
 
@@ -1021,8 +1028,10 @@ function renderPaperMap(scrollToBottom = true) {
         const pt = points[i];
         const themeName = LEVEL_THEMES[i % LEVEL_THEMES.length] + (levelNum > LEVEL_THEMES.length ? ` ${Math.ceil(levelNum / LEVEL_THEMES.length)}` : '');
 
+        const isUnbroken = localStorage.getItem(`itf_level_${levelNum}_unbroken`) === '1';
         const card = document.createElement('div');
         card.className = `map-card-node torn-v${i % 3} ${isUnlocked ? 'unlocked' : 'locked'}`;
+        card.dataset.levelId = levelId;
         card.style.left = `${pt.xPct}%`;
         card.style.top = `${pt.yPx}px`;
         card.style.setProperty('--card-tilt', `${pt.tilt}deg`);
@@ -1067,6 +1076,13 @@ function renderPaperMap(scrollToBottom = true) {
             </div>
         `;
 
+        if (isUnbroken) {
+            const crest = document.createElement('div');
+            crest.className = 'unbroken-crest';
+            crest.textContent = '✦ UNBROKEN ✦';
+            card.appendChild(crest);
+        }
+
         if (isUnlocked) {
             card.addEventListener('click', () => {
                 levelRetries = 0;
@@ -1095,9 +1111,101 @@ function renderPaperMap(scrollToBottom = true) {
 
     if (scrollToBottom) {
         requestAnimationFrame(() => {
-            mapScrollContainer.scrollTop = mapScrollContainer.scrollHeight;
+            const focusId = (pendingAtlasCelebration && pendingAtlasCelebration.levelId)
+                || localStorage.getItem('vyothara_last_level') || currentLevelId || 'level_1';
+            const targetCard = mapContentLayer.querySelector(`.map-card-node[data-level-id="${focusId}"]`);
+            if (targetCard) {
+                const centerY = targetCard.offsetTop - mapScrollContainer.clientHeight * 0.5;
+                mapScrollContainer.scrollTop = Math.max(0, centerY);
+            } else {
+                mapScrollContainer.scrollTop = mapScrollContainer.scrollHeight;
+            }
+
+            if (pendingAtlasCelebration && targetCard && pendingAtlasCelebration.levelId === focusId) {
+                const cel = pendingAtlasCelebration;
+                pendingAtlasCelebration = null;
+                setTimeout(() => playAtlasCelebration(targetCard, cel.stars, cel.isUnbroken), 260);
+            }
         });
     }
+}
+
+function spawnAtlasParticles(x, y, count = 26) {
+    const colors = ['#fef08a', '#facc15', '#fb923c', '#38bdf8', '#ffffff'];
+    const ring = document.createElement('div');
+    ring.className = 'atlas-shockwave';
+    ring.style.left = `${x}px`;
+    ring.style.top = `${y}px`;
+    document.body.appendChild(ring);
+    requestAnimationFrame(() => {
+        ring.style.transform = 'translate(-50%, -50%) scale(4.8)';
+        ring.style.opacity = '0';
+    });
+    setTimeout(() => ring.remove(), 780);
+
+    for (let i = 0; i < count; i++) {
+        const p = document.createElement('div');
+        p.className = 'atlas-confetti';
+        const size = 5 + Math.random() * 6;
+        p.style.width = `${size}px`;
+        p.style.height = `${size}px`;
+        p.style.background = colors[i % colors.length];
+        p.style.boxShadow = `0 0 8px ${colors[i % colors.length]}`;
+        p.style.left = `${x}px`;
+        p.style.top = `${y}px`;
+        p.style.opacity = '1';
+        document.body.appendChild(p);
+
+        const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+        const dist = 55 + Math.random() * 110;
+        const dx = Math.cos(angle) * dist;
+        const dy = Math.sin(angle) * dist - 18;
+        requestAnimationFrame(() => {
+            p.style.transform = `translate(${dx}px, ${dy}px) scale(0.15)`;
+            p.style.opacity = '0';
+        });
+        setTimeout(() => p.remove(), 980);
+    }
+}
+
+function playAtlasCelebration(card, earnedStars, isUnbroken) {
+    if (!card) return;
+    const rect = card.getBoundingClientRect();
+    const cx = rect.left + rect.width * 0.5;
+    const cy = rect.top + rect.height * 0.5;
+
+    card.classList.add('atlas-celebrating');
+    spawnAtlasParticles(cx, cy, 28);
+    if (audio && audio.playGem) audio.playGem();
+
+    const stars = card.querySelectorAll('.node-stars span');
+    const count = Math.min(earnedStars, stars.length);
+    for (let i = 0; i < count; i++) {
+        stars[i].classList.add('atlas-star-off');
+        setTimeout(() => {
+            stars[i].classList.remove('atlas-star-off');
+            stars[i].classList.add('atlas-star-pop');
+            const sr = stars[i].getBoundingClientRect();
+            spawnAtlasParticles(sr.left + sr.width * 0.5, sr.top + sr.height * 0.5, 10);
+            if (audio && audio.playCoin) audio.playCoin();
+        }, 280 + i * 280);
+    }
+
+    if (isUnbroken) {
+        const crest = card.querySelector('.unbroken-crest');
+        if (crest) {
+            crest.style.opacity = '0';
+            setTimeout(() => {
+                crest.style.opacity = '';
+                crest.classList.add('stamp-in');
+                const cr = crest.getBoundingClientRect();
+                spawnAtlasParticles(cr.left + cr.width * 0.5, cr.top + cr.height * 0.5, 18);
+                if (audio && audio.playGem) audio.playGem();
+            }, 340 + count * 280);
+        }
+    }
+
+    setTimeout(() => card.classList.remove('atlas-celebrating'), 1600);
 }
 
 /**
@@ -1189,9 +1297,9 @@ function updateHUD() {
     }
 }
 
-function hideAllScreens() {
+function hideAllScreens(keepLoading = false) {
     menuScreen.classList.add('hidden');
-    loadingScreen.classList.add('hidden');
+    if (!keepLoading) loadingScreen.classList.add('hidden');
     levelScreen.classList.add('hidden');
     if (shopScreen) shopScreen.classList.add('hidden');
     optionsScreen.classList.add('hidden');
@@ -1210,8 +1318,28 @@ function hideAllScreens() {
     if (flashEl) flashEl.style.opacity = '0';
 }
 
+const ATLAS_PREVIEWS = [
+    ['level_1', 'apoc-live-preview'],
+    ['level_2', 'time-live-preview'],
+    ['level_3', 'imag-live-preview'],
+    ['level_4', 'winter-live-preview'],
+    ['level_5', 'wasteland-live-preview'],
+    ['level_6', 'endoftheline-live-preview'],
+    ['level_7', 'valentine-live-preview'],
+    ['level_8', 'canopy-live-preview'],
+    ['level_9', 'happyhour-live-preview']
+];
+
+function prewarmAllAtlasCards() {
+    for (const [lvlId, canvasId] of ATLAS_PREVIEWS) {
+        const c = document.getElementById(canvasId);
+        if (c) renderLiveLevelCard(lvlId, c, 0.016);
+    }
+}
+
 function openLevelMap() {
-    hideAllScreens();
+    const wasLoading = appMode === 'LOADING';
+    hideAllScreens(wasLoading);
     hud.classList.add('hidden');
     audio.setRainVolume(0);
     audio.startMenuMusic();
@@ -1220,6 +1348,8 @@ function openLevelMap() {
     levelScreen.classList.remove('hidden');
     if (window.VyotharaShop) window.VyotharaShop.updateCoinDisplays();
     renderPaperMap(true);
+    // Paint 1 frame on every card behind the loading screen so no card is ever black while scrolling
+    prewarmAllAtlasCards();
 }
 
 function openShopScreen() {
@@ -1272,6 +1402,10 @@ function startLevel(levelId, fromCheckpoint = false) {
             }
         }
         currentLevelId = levelId;
+        runHadCrash = false;
+        if (levelId !== 'level_0') {
+            try { localStorage.setItem('vyothara_last_level', levelId); } catch (_) {}
+        }
         activeLevel = window.LevelRegistry.create(levelId, {
             scene,
             audio,
@@ -1354,6 +1488,7 @@ function triggerCrash() {
         cameraShake = 0.25;
         return;
     }
+    runHadCrash = true;
     appMode = 'EXPLODING';
     explosionTimer = 1.15;
     cameraShake = 0.72;
@@ -1476,6 +1611,16 @@ function showTornPaperRewards() {
     if (meta) {
         document.querySelector('.torn-eyebrow').textContent = `CHAPTER ${meta.number} SURVIVED`;
         document.querySelector('.torn-title').textContent = meta.title.toUpperCase();
+
+        const isUnbroken = !runHadCrash && levelRetries === 0;
+        if (isUnbroken) {
+            try { localStorage.setItem(`itf_level_${meta.number}_unbroken`, '1'); } catch (_) {}
+        }
+        pendingAtlasCelebration = {
+            levelId: currentLevelId,
+            stars,
+            isUnbroken
+        };
     }
 
     victoryStats.textContent = `RELIC GEMS RECOVERED: ${gemCount} OF 3`;
@@ -1963,31 +2108,15 @@ function animate() {
         renderer.render(scene, camera);
     }
 
-    // Smooth 30 FPS scissor-rendered previews for all ON-SCREEN Atlas cards (pauses only during active scroll)
-    if (appMode === 'LEVELS' && !window._isAtlasScrolling) {
-        window._mapPreviewAccum = (window._mapPreviewAccum || 0) + dt;
-        if (window._mapPreviewAccum >= 0.033) {
-            const pDt = Math.min(window._mapPreviewAccum, 0.05);
-            window._mapPreviewAccum = 0;
-            const viewRect = mapScrollContainer.getBoundingClientRect();
-            const previews = [
-                ['level_1', 'apoc-live-preview'],
-                ['level_2', 'time-live-preview'],
-                ['level_3', 'imag-live-preview'],
-                ['level_4', 'winter-live-preview'],
-                ['level_5', 'wasteland-live-preview'],
-                ['level_6', 'endoftheline-live-preview'],
-                ['level_7', 'valentine-live-preview'],
-                ['level_8', 'canopy-live-preview'],
-                ['level_9', 'happyhour-live-preview']
-            ];
-            for (const [lvlId, canvasId] of previews) {
-                const c = document.getElementById(canvasId);
-                if (!c) continue;
-                const r = c.getBoundingClientRect();
-                if (r.bottom >= viewRect.top - 60 && r.top <= viewRect.bottom + 60) {
-                    renderLiveLevelCard(lvlId, c, pDt);
-                }
+    // Smooth 60 FPS scissor-rendered previews for all ON-SCREEN Atlas cards
+    if (appMode === 'LEVELS') {
+        const viewRect = mapScrollContainer.getBoundingClientRect();
+        for (const [lvlId, canvasId] of ATLAS_PREVIEWS) {
+            const c = document.getElementById(canvasId);
+            if (!c) continue;
+            const r = c.getBoundingClientRect();
+            if (r.bottom >= viewRect.top - 120 && r.top <= viewRect.bottom + 120) {
+                renderLiveLevelCard(lvlId, c, dt);
             }
         }
     }
@@ -2142,12 +2271,19 @@ function bindEvents() {
     });
     qualityToggleBtn.addEventListener('click', () => {
         highQuality = !highQuality;
+        try { localStorage.setItem('vyothara_quality', highQuality ? 'high' : 'balanced'); } catch (_) {}
         qualityToggleBtn.textContent = highQuality ? 'HIGH' : 'BALANCED';
-        renderer.setPixelRatio(highQuality ? Math.min(window.devicePixelRatio, 2) : 1);
+        updateViewportSize();
     });
     document.getElementById('reset-progress-btn').addEventListener('click', () => {
         bestLevel1Stars = 0;
         localStorage.removeItem('itf_l1_stars');
+        localStorage.removeItem('vyothara_last_level');
+        for (let i = 1; i <= Math.max(loadedLevelCount, 20); i++) {
+            localStorage.removeItem(`itf_level_${i}_stars`);
+            localStorage.removeItem(`itf_level_${i}_unbroken`);
+        }
+        currentLevelId = 'level_1';
         const btn = document.getElementById('reset-progress-btn');
         btn.textContent = 'CLEARED';
         setTimeout(() => { btn.textContent = 'RESET STARS'; }, 1400);
@@ -2206,15 +2342,7 @@ function bindEvents() {
     document.addEventListener('fullscreenchange', onFsExit);
     document.addEventListener('webkitfullscreenchange', onFsExit);
 
-    // Pause Atlas 3D card updates while actively scrolling so touch scroll stays 60 FPS
-    let _atlasScrollTimer = null;
-    if (mapScrollContainer) {
-        mapScrollContainer.addEventListener('scroll', () => {
-            window._isAtlasScrolling = true;
-            clearTimeout(_atlasScrollTimer);
-            _atlasScrollTimer = setTimeout(() => { window._isAtlasScrolling = false; }, 140);
-        }, { passive: true });
-    }
+    
 
     document.getElementById('resume-btn').addEventListener('click', () => {
         enterAndroidFullscreenLandscape();
@@ -2311,9 +2439,14 @@ function playIntro() {
 }
 
 window.addEventListener('load', () => {
+    if (localStorage.getItem('vyothara_sound') === '0') {
+        audio.enabled = false;
+    }
     initScene();
     bindEvents();
+    if (qualityToggleBtn) qualityToggleBtn.textContent = highQuality ? 'HIGH' : 'BALANCED';
     updateSoundButtons();
+    if (window.VyotharaShop) window.VyotharaShop.updateCoinDisplays();
     audio.startMenuMusic();
     clock.start();
     animate();
