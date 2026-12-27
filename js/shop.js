@@ -14,6 +14,7 @@ window.VyotharaShop = (() => {
             name: 'Aether Mk.I',
             desc: 'Classic silver-steel saucer with glass dome and cyan telemetry.',
             price: 0,
+            physics: { gravity: -13.2, boost: 5.40, maxFall: -7.8, maxRise: 6.4, weightLabel: 'BALANCED', weightPct: 55 },
             colors: { upper: 0xb6c6d6, rim: 0x7c8f9e, lower: 0x627382, dome: 0x101824, core: 0x6ee7ff, bulbHue: 0.52, style: 'classic' }
         },
         {
@@ -21,6 +22,7 @@ window.VyotharaShop = (() => {
             name: 'Solaris Gold',
             desc: 'Bell-curved retro saucer with 3 landing pods, porthole turret & spire.',
             price: 750,
+            physics: { gravity: -14.8, boost: 5.85, maxFall: -8.3, maxRise: 6.6, weightLabel: 'HEAVY', weightPct: 78 },
             colors: { upper: 0xe6b94c, rim: 0xfff0b3, lower: 0x8f6218, dome: 0x241608, core: 0xffd24d, bulbHue: 0.11, style: 'solar' }
         },
         {
@@ -28,6 +30,7 @@ window.VyotharaShop = (() => {
             name: 'Void Phantom',
             desc: 'Knife-edge stealth disc with a stepped angular cabin & crimson slit.',
             price: 1500,
+            physics: { gravity: -11.4, boost: 4.95, maxFall: -7.0, maxRise: 6.0, weightLabel: 'FEATHERLIGHT', weightPct: 28 },
             colors: { upper: 0x1b1f29, rim: 0x353c4f, lower: 0x0f1218, dome: 0x12060a, core: 0xff2e55, bulbHue: 0.97, style: 'phantom' }
         },
         {
@@ -35,6 +38,7 @@ window.VyotharaShop = (() => {
             name: 'Celestial Prism',
             desc: '1950s vertical-ribbed drum saucer with a rounded porthole cupola.',
             price: 2250,
+            physics: { gravity: -12.2, boost: 5.15, maxFall: -7.4, maxRise: 6.2, weightLabel: 'LIGHT', weightPct: 42 },
             colors: { upper: 0xf2ecee, rim: 0xe8b282, lower: 0xb8a4ad, dome: 0x241422, core: 0xff9ec4, bulbHue: 0.92, style: 'prism' }
         },
         {
@@ -42,6 +46,7 @@ window.VyotharaShop = (() => {
             name: 'Astral Sovereign',
             desc: 'Observatory-dome mothership with a recessed glowing window gallery.',
             price: 3500,
+            physics: { gravity: -15.6, boost: 6.10, maxFall: -8.6, maxRise: 6.8, weightLabel: 'MOTHERSHIP', weightPct: 92 },
             colors: { upper: 0x2c2459, rim: 0x9b72f2, lower: 0x171236, dome: 0x100826, core: 0xd98cff, bulbHue: 0.78, style: 'sovereign' }
         }
     ];
@@ -262,6 +267,96 @@ window.VyotharaShop = (() => {
     const previewCache = {};
     let previewCamera = null;
     let isPurchasing = false;
+    let modalPreview = null;
+
+    function openPreviewModal(isUfo, item) {
+        closePreviewModal();
+        const modal = document.createElement('div');
+        modal.id = 'shop-preview-modal';
+        const weightNote = isUfo && item.physics
+            ? `Weight: <strong style="color:#fde047">${item.physics.weightLabel}</strong>`
+            : 'Thruster Plume Preview';
+
+        modal.innerHTML = `
+            <div class="shop-preview-torn-panel">
+                <div class="shop-preview-head">
+                    <div class="shop-preview-title">${item.name.toUpperCase()}</div>
+                    <button class="shop-preview-close" aria-label="Close">✕</button>
+                </div>
+                <div class="shop-preview-stage">
+                    <canvas id="shop-modal-canvas" width="480" height="260"></canvas>
+                    <div class="shop-preview-controls-hint">DRAG TO ROTATE • SCROLL / PINCH TO ZOOM</div>
+                    <div class="shop-zoom-controls">
+                        <button type="button" data-zoom="-0.45">+</button>
+                        <button type="button" data-zoom="0.45">−</button>
+                    </div>
+                </div>
+                <div class="shop-preview-meta">
+                    <span>${item.desc}</span>
+                    <span style="white-space:nowrap">${weightNote}</span>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(modal);
+
+        const stage = modal.querySelector('.shop-preview-stage');
+        const canvas = modal.querySelector('#shop-modal-canvas');
+        const ufoObj = isUfo ? item : getEquippedUfo();
+        const flameObj = isUfo ? getEquippedFlame() : item;
+
+        modalPreview = {
+            isUfo, ufoObj, flameObj, canvas,
+            rotY: 0.4, rotX: isUfo ? 0.28 : 0.08,
+            zoom: isUfo ? 3.8 : 3.4,
+            dragging: false, lastX: 0, lastY: 0, pinchDist: 0
+        };
+
+        modal.querySelector('.shop-preview-close').addEventListener('click', closePreviewModal);
+        modal.addEventListener('click', (e) => { if (e.target === modal) closePreviewModal(); });
+        modal.querySelectorAll('.shop-zoom-controls button').forEach(b => {
+            b.addEventListener('click', (e) => {
+                e.stopPropagation();
+                modalPreview.zoom = Math.max(2.1, Math.min(6.2, modalPreview.zoom + parseFloat(b.dataset.zoom)));
+            });
+        });
+
+        stage.addEventListener('pointerdown', (e) => {
+            modalPreview.dragging = true;
+            modalPreview.lastX = e.clientX;
+            modalPreview.lastY = e.clientY;
+            stage.setPointerCapture(e.pointerId);
+        });
+        stage.addEventListener('pointermove', (e) => {
+            if (!modalPreview || !modalPreview.dragging) return;
+            modalPreview.rotY += (e.clientX - modalPreview.lastX) * 0.012;
+            modalPreview.rotX = Math.max(-0.9, Math.min(1.1, modalPreview.rotX + (e.clientY - modalPreview.lastY) * 0.01));
+            modalPreview.lastX = e.clientX;
+            modalPreview.lastY = e.clientY;
+        });
+        stage.addEventListener('pointerup', () => { if (modalPreview) modalPreview.dragging = false; });
+        stage.addEventListener('wheel', (e) => {
+            e.preventDefault();
+            modalPreview.zoom = Math.max(2.1, Math.min(6.2, modalPreview.zoom + e.deltaY * 0.0025));
+        }, { passive: false });
+        stage.addEventListener('touchmove', (e) => {
+            if (e.touches.length === 2 && modalPreview) {
+                const dx = e.touches[0].clientX - e.touches[1].clientX;
+                const dy = e.touches[0].clientY - e.touches[1].clientY;
+                const dist = Math.hypot(dx, dy);
+                if (modalPreview.pinchDist > 0) {
+                    modalPreview.zoom = Math.max(2.1, Math.min(6.2, modalPreview.zoom - (dist - modalPreview.pinchDist) * 0.012));
+                }
+                modalPreview.pinchDist = dist;
+            }
+        }, { passive: true });
+        stage.addEventListener('touchend', () => { if (modalPreview) modalPreview.pinchDist = 0; });
+    }
+
+    function closePreviewModal() {
+        const el = document.getElementById('shop-preview-modal');
+        if (el) el.remove();
+        modalPreview = null;
+    }
 
     function spawnUnlockBurst(x, y) {
         const ring = document.createElement('div');
@@ -643,19 +738,29 @@ window.VyotharaShop = (() => {
             card.className = `shop-item-card ${equipped ? 'equipped' : ''}`;
             card.dataset.itemId = item.id;
             const previewMarkup = isUfo
-                ? `<div class="shop-swatch shop-3d-wrap"><canvas class="shop-preview-canvas" data-ufo-id="${item.id}" width="240" height="128"></canvas></div>`
-                : `<div class="shop-swatch shop-3d-wrap"><canvas class="shop-preview-canvas" data-flame-id="${item.id}" width="240" height="128"></canvas></div>`;
+                ? `<div class="shop-swatch shop-3d-wrap"><canvas class="shop-preview-canvas" data-ufo-id="${item.id}" width="240" height="128"></canvas><span class="shop-inspect-hint">3D VIEW</span></div>`
+                : `<div class="shop-swatch shop-3d-wrap"><canvas class="shop-preview-canvas" data-flame-id="${item.id}" width="240" height="128"></canvas><span class="shop-inspect-hint">3D VIEW</span></div>`;
+
+            const weightMarkup = isUfo && item.physics
+                ? `<div class="shop-weight-row"><span>${item.physics.weightLabel}</span><div class="shop-weight-bar"><div class="shop-weight-fill" style="width:${item.physics.weightPct}%"></div></div></div>`
+                : '';
 
             card.innerHTML = `
                 ${previewMarkup}
                 <div class="shop-item-info">
                     <div class="shop-item-name">${item.name}</div>
                     <div class="shop-item-desc">${item.desc}</div>
+                    ${weightMarkup}
                 </div>
                 <button class="shop-action-btn ${equipped ? 'is-equipped' : (owned ? 'is-owned' : (canAfford ? 'can-buy' : 'locked'))}">
                     ${equipped ? 'EQUIPPED' : (owned ? 'EQUIP' : `🪙 ${item.price}`)}
                 </button>
             `;
+
+            const previewWrap = card.querySelector('.shop-3d-wrap');
+            if (previewWrap) {
+                previewWrap.addEventListener('click', () => openPreviewModal(isUfo, item));
+            }
 
             const btn = card.querySelector('.shop-action-btn');
             btn.addEventListener('click', () => {
@@ -692,6 +797,52 @@ window.VyotharaShop = (() => {
 
     /** Renders live spinning 3D previews of UFOs & realistic Thruster Flames in the Hangar Shop */
     function renderPreviews(renderer, dt, totalT) {
+        if (modalPreview && modalPreview.canvas) {
+            const mp = modalPreview;
+            const cacheKey = `${mp.ufoObj.id}__${mp.flameObj.id}`;
+            if (!previewCache[cacheKey]) {
+                const pScene = new THREE.Scene();
+                pScene.background = new THREE.Color(0x0c111b);
+                pScene.add(new THREE.HemisphereLight(0xdbe8ff, 0x1a1e2e, 1.15));
+                const key = new THREE.DirectionalLight(0xfff0d4, 1.3);
+                key.position.set(3, 5, 4);
+                pScene.add(key);
+                const rim = new THREE.DirectionalLight(0x7aa8ff, 0.7);
+                rim.position.set(-4, -2, -3);
+                pScene.add(rim);
+                const built = buildUfoAssembly(mp.ufoObj, mp.flameObj);
+                pScene.add(built.group);
+                previewCache[cacheKey] = { scene: pScene, built };
+            }
+            const entry = previewCache[cacheKey];
+            const g = entry.built.group;
+            if (!mp.dragging) mp.rotY += dt * 0.45;
+            g.rotation.set(mp.rotX, mp.rotY, 0);
+            g.position.set(0, mp.isUfo ? 0.12 : 0.42, 0);
+            if (g.userData.updateFlame) g.userData.updateFlame(totalT, mp.isUfo ? 0.55 : 0.95);
+            entry.built.flameGroup.scale.set(1.0, mp.isUfo ? 0.88 : 1.15, 1.0);
+
+            if (!previewCamera) previewCamera = new THREE.PerspectiveCamera(38, 480 / 260, 0.1, 30);
+            const pw = mp.canvas.width, ph = mp.canvas.height;
+            previewCamera.aspect = pw / ph;
+            previewCamera.position.set(0, mp.isUfo ? 0.35 : 0.1, mp.zoom);
+            previewCamera.lookAt(0, mp.isUfo ? -0.05 : -0.35, 0);
+            previewCamera.updateProjectionMatrix();
+
+            const dpr = renderer.getPixelRatio();
+            renderer.setScissorTest(true);
+            renderer.setViewport(0, 0, pw / dpr, ph / dpr);
+            renderer.setScissor(0, 0, pw / dpr, ph / dpr);
+            renderer.render(entry.scene, previewCamera);
+            renderer.setScissorTest(false);
+            renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+
+            const ctx = mp.canvas.getContext('2d');
+            const srcY = renderer.domElement.height - ph;
+            ctx.drawImage(renderer.domElement, 0, srcY, pw, ph, 0, 0, pw, ph);
+            return;
+        }
+
         const canvases = document.querySelectorAll('.shop-preview-canvas');
         if (!canvases.length) return;
 
