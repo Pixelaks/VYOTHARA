@@ -2783,3 +2783,86 @@ html, body, #game-container, #map-scroll-container {
     opacity: 0.95;
     transition: transform 0.75s cubic-bezier(0.15, 0.85, 0.3, 1), opacity 0.75s ease-out;
 }
+
+/* Keep game visually landscape even if Android Chrome exits fullscreen on Back */
+@media screen and (max-width: 900px) and (orientation: portrait) {
+    html, body {
+        width: 100vh !important;
+        height: 100vw !important;
+        overflow: hidden !important;
+        position: fixed !important;
+        top: 50% !important;
+        left: 50% !important;
+        transform: translate(-50%, -50%) rotate(90deg) !important;
+        transform-origin: center center !important;
+    }
+}
+
+/* === TORN FROSTED-GLASS PAUSE PANEL === */
+#pause-screen {
+    background: rgba(6, 10, 18, 0.58) !important;
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+}
+
+#pause-screen > div {
+    position: relative;
+    background: linear-gradient(
+        155deg,
+        rgba(235, 244, 255, 0.16) 0%,
+        rgba(18, 26, 40, 0.72) 48%,
+        rgba(10, 15, 26, 0.86) 100%
+    ) !important;
+    backdrop-filter: blur(20px) saturate(140%);
+    -webkit-backdrop-filter: blur(20px) saturate(140%);
+    border: 1px solid rgba(255, 255, 255, 0.24) !important;
+    box-shadow:
+        0 24px 60px rgba(0, 0, 0, 0.65),
+        inset 0 1px 0 rgba(255, 255, 255, 0.32),
+        inset 0 -1px 0 rgba(255, 255, 255, 0.08) !important;
+    border-radius: 0 !important;
+    /* Jagged torn-glass / torn-paper perimeter */
+    clip-path: polygon(
+        1% 3%, 8% 0.5%, 16% 2.5%, 26% 0%, 37% 2%, 49% 0.5%, 61% 2.5%, 73% 0%, 84% 2%, 93% 0.5%, 99% 3%,
+        98% 14%, 100% 28%, 98.5% 44%, 100% 60%, 98.5% 76%, 100% 90%, 98.5% 97.5%,
+        91% 99.5%, 80% 97.5%, 69% 100%, 57% 98%, 45% 99.5%, 33% 97.5%, 21% 100%, 10% 98%, 2% 99.5%,
+        0% 89%, 1.5% 74%, 0% 58%, 1.5% 42%, 0% 26%, 1.5% 13%
+    );
+    padding: 34px 30px !important;
+    overflow: hidden;
+}
+
+/* Subtle diagonal glass sheen across the torn card */
+#pause-screen > div::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+        125deg,
+        rgba(255, 255, 255, 0.22) 0%,
+        rgba(255, 255, 255, 0.04) 36%,
+        transparent 52%,
+        rgba(148, 197, 255, 0.08) 100%
+    );
+    pointer-events: none;
+}
+
+#pause-screen .menu-eyebrow {
+    color: rgba(210, 230, 255, 0.82);
+    letter-spacing: 0.22em;
+}
+
+#pause-screen button {
+    background: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+#pause-screen button:hover,
+#pause-screen button:active {
+    background: rgba(255, 255, 255, 0.18);
+    border-color: rgba(255, 255, 255, 0.48);
+    transform: translateY(-1px);
+}
