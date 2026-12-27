@@ -441,11 +441,12 @@ window.ITF_SHARED = {
     easeInOutCubic(t) {
         return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
     },
+    _obbPos: new THREE.Vector3(),
     checkExactOBBCollision(obs, playerY) {
         if (Math.abs(obs.group.position.x) > 6.5 || Math.abs(obs.group.position.z) > 6.5) return false;
         obs.group.updateMatrixWorld(true);
         const ufoRadiusX = 0.78, ufoRadiusY = 0.28, ufoRadiusZ = 0.78;
-        const worldPos = new THREE.Vector3();
+        const worldPos = this._obbPos;
 
         for (const col of obs.colliders) {
             worldPos.set(0.0, playerY, 0);
@@ -606,7 +607,8 @@ function updateViewportSize() {
     camera.aspect = aspect;
     camera.updateProjectionMatrix();
 
-    const maxDpr = w <= 768 ? 1.75 : 2;
+    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+    const maxDpr = isMobile ? 1.25 : 2;
     renderer.setPixelRatio(highQuality ? Math.min(window.devicePixelRatio || 1, maxDpr) : 1);
     renderer.setSize(w, h);
 }
@@ -677,19 +679,28 @@ function buildUFO() {
     scene.add(ufoGroup);
 }
 
+const thrusterPool = [];
 function spawnThrusterSpark() {
-    const mat = new THREE.SpriteMaterial({
-        map: Math.random() < 0.75 ? fireTex : smokeTex,
-        transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false
-    });
+    let sprite = thrusterPool.pop();
+    const map = Math.random() < 0.75 ? fireTex : smokeTex;
+    if (!sprite) {
+        const mat = new THREE.SpriteMaterial({
+            map, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false
+        });
+        sprite = new THREE.Sprite(mat);
+        scene.add(sprite);
+    } else {
+        sprite.material.map = map;
+        sprite.material.opacity = 0.85;
+        sprite.visible = true;
+    }
+
     const ux = ufoGroup ? ufoGroup.position.x : UFO_X;
     const uy = ufoGroup ? ufoGroup.position.y : ufoY;
     const uz = ufoGroup ? ufoGroup.position.z : 0;
-    const sprite = new THREE.Sprite(mat);
     sprite.position.set(ux + (Math.random() - 0.5) * 0.26, uy - 0.42, uz + (Math.random() - 0.5) * 0.26);
     const s = 0.28 + thrusterFlare * 0.35 + Math.random() * 0.16;
     sprite.scale.set(s, s, 1);
-    scene.add(sprite);
 
     const spd = activeLevel ? activeLevel.flightSpeed : 4.1;
     thrusterParticles.push({
@@ -1148,22 +1159,33 @@ function handleGemCollected(index) {
     spawnGemCollectFX(gx, gy, gz, gRotY, coreColor, accentColor);
 }
 
+let _lastHudRem = -1, _lastHudPhase = '', _lastHudGems = -1;
 function updateHUD() {
     const dur = activeLevel ? activeLevel.duration : 90.0;
     const pct = Math.min(100, (levelTime / dur) * 100);
-    progressFill.style.width = `${pct}%`;
+    progressFill.style.width = `${pct.toFixed(2)}%`;
 
     const rem = Math.max(0, Math.ceil(dur - levelTime));
-    const mins = Math.floor(rem / 60);
-    const secs = rem % 60;
-    timerText.textContent = `${mins}:${String(secs).padStart(2, '0')}`;
+    if (rem !== _lastHudRem) {
+        _lastHudRem = rem;
+        const mins = Math.floor(rem / 60);
+        const secs = rem % 60;
+        timerText.textContent = `${mins}:${String(secs).padStart(2, '0')}`;
+    }
 
     const phase = activeLevel ? activeLevel.getPhaseName(levelTime) : 'TREMORS';
-    phasePill.textContent = phase;
+    if (phase !== _lastHudPhase) {
+        _lastHudPhase = phase;
+        phasePill.textContent = phase;
+    }
 
-    for (let i = 0; i < 3; i++) {
-        document.getElementById(`gem-slot-${i}`).classList.toggle('active', collectedGems[i]);
-        document.getElementById(`cp-marker-${i}`).classList.toggle('collected', collectedGems[i]);
+    const gemMask = (collectedGems[0] ? 1 : 0) | (collectedGems[1] ? 2 : 0) | (collectedGems[2] ? 4 : 0);
+    if (gemMask !== _lastHudGems) {
+        _lastHudGems = gemMask;
+        for (let i = 0; i < 3; i++) {
+            document.getElementById(`gem-slot-${i}`).classList.toggle('active', collectedGems[i]);
+            document.getElementById(`cp-marker-${i}`).classList.toggle('collected', collectedGems[i]);
+        }
     }
 }
 
@@ -1295,6 +1317,7 @@ function startLevel(levelId, fromCheckpoint = false) {
     }
     updateHUD();
 
+    try { history.pushState({ vyotharaGame: true }, ''); } catch (_) {}
     appMode = 'READY';
     if (levelId === 'level_0') {
         showTutorialPrompt('TAP TO FLY', 'Tap the screen or press Space to lift your UFO');
@@ -1774,8 +1797,8 @@ function animate() {
         const s = tp.baseSize * (1 + t * 0.8);
         tp.sprite.scale.set(s, s, 1);
         if (tp.life >= tp.maxLife) {
-            scene.remove(tp.sprite);
-            tp.sprite.material.dispose();
+            tp.sprite.visible = false;
+            thrusterPool.push(tp.sprite);
             thrusterParticles.splice(i, 1);
         }
     }
@@ -1936,14 +1959,15 @@ function animate() {
 
     if (appMode === 'SHOP' && window.VyotharaShop) {
         window.VyotharaShop.renderPreviews(renderer, dt, totalTime);
+    } else if (appMode !== 'LEVELS') {
+        renderer.render(scene, camera);
     }
-    renderer.render(scene, camera);
 
-    // Render only ON-SCREEN live 3D map cards at ~20 FPS so scrolling stays locked at 60 FPS
-    if (appMode === 'LEVELS') {
+    // Smooth 30 FPS scissor-rendered previews for all ON-SCREEN Atlas cards (pauses only during active scroll)
+    if (appMode === 'LEVELS' && !window._isAtlasScrolling) {
         window._mapPreviewAccum = (window._mapPreviewAccum || 0) + dt;
-        if (window._mapPreviewAccum >= 0.05) {
-            const pDt = window._mapPreviewAccum;
+        if (window._mapPreviewAccum >= 0.033) {
+            const pDt = Math.min(window._mapPreviewAccum, 0.05);
             window._mapPreviewAccum = 0;
             const viewRect = mapScrollContainer.getBoundingClientRect();
             const previews = [
@@ -2005,8 +2029,24 @@ function renderLiveLevelCard(levelId, targetCanvas, dt) {
     const entry = _mapPreviewCache[levelId];
     if (entry && entry.level) {
         entry.level.update(dt, totalTime, 'LEVELS', 0, 0, 0);
+        const pw = targetCanvas.width, ph = targetCanvas.height;
+        const dpr = renderer.getPixelRatio();
+        const prevAspect = camera.aspect;
+        camera.aspect = pw / ph;
+        camera.updateProjectionMatrix();
+
+        renderer.setScissorTest(true);
+        renderer.setViewport(0, 0, pw / dpr, ph / dpr);
+        renderer.setScissor(0, 0, pw / dpr, ph / dpr);
         renderer.render(entry.scene, camera);
-        pCtx.drawImage(renderer.domElement, 0, 0, targetCanvas.width, targetCanvas.height);
+        renderer.setScissorTest(false);
+        renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+
+        const srcY = renderer.domElement.height - ph;
+        pCtx.drawImage(renderer.domElement, 0, srcY, pw, ph, 0, 0, pw, ph);
+
+        camera.aspect = prevAspect;
+        camera.updateProjectionMatrix();
     }
 }
 
@@ -2134,8 +2174,52 @@ function bindEvents() {
 
     
 
+    const openPausePanel = () => {
+        if (appMode !== 'PLAYING' && appMode !== 'READY') return;
+        appMode = 'PAUSED';
+        audio.setRainVolume(0);
+        const meta = activeLevel && activeLevel.constructor.META;
+        const ey = pauseScreen.querySelector('.menu-eyebrow');
+        if (ey && meta) ey.textContent = `CHAPTER ${meta.number} • ${meta.title.toUpperCase()}`;
+        pauseScreen.classList.remove('hidden');
+    };
+
+    // Android Back Button -> open Pause panel instead of leaving/rotating
+    window.addEventListener('popstate', () => {
+        if (appMode === 'PLAYING' || appMode === 'READY') {
+            openPausePanel();
+            try { history.pushState({ vyotharaGame: true }, ''); } catch (_) {}
+        } else if (appMode === 'PAUSED') {
+            pauseScreen.classList.add('hidden');
+            enterAndroidFullscreenLandscape();
+            appMode = 'PLAYING';
+        }
+    });
+
+    // If Android Back exited fullscreen during gameplay, pause instead of letting the player crash
+    const onFsExit = () => {
+        const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+        if (!isFs && appMode === 'PLAYING') {
+            openPausePanel();
+        }
+    };
+    document.addEventListener('fullscreenchange', onFsExit);
+    document.addEventListener('webkitfullscreenchange', onFsExit);
+
+    // Pause Atlas 3D card updates while actively scrolling so touch scroll stays 60 FPS
+    let _atlasScrollTimer = null;
+    if (mapScrollContainer) {
+        mapScrollContainer.addEventListener('scroll', () => {
+            window._isAtlasScrolling = true;
+            clearTimeout(_atlasScrollTimer);
+            _atlasScrollTimer = setTimeout(() => { window._isAtlasScrolling = false; }, 140);
+        }, { passive: true });
+    }
+
     document.getElementById('resume-btn').addEventListener('click', () => {
-        pauseScreen.classList.add('hidden'); appMode = 'PLAYING';
+        enterAndroidFullscreenLandscape();
+        pauseScreen.classList.add('hidden');
+        appMode = 'PLAYING';
     });
     document.getElementById('pause-restart-btn').addEventListener('click', () => { levelRetries++; startLevel1(false); });
     document.getElementById('pause-levels-btn').addEventListener('click', returnToAtlasWithLoading);
