@@ -43,6 +43,36 @@ class AudioEngine {
         }
     }
 
+    _absUrl(src) {
+        try { return new URL(src, window.location.href).href; } catch (_) { return src; }
+    }
+
+    resolveSrc(src) {
+        if (!src || !this._blobCache) return src;
+        return this._blobCache.get(this._absUrl(src)) || src;
+    }
+
+    async preloadAudioUrl(src, timeoutMs = 18000) {
+        if (!src) return;
+        if (!this._blobCache) this._blobCache = new Map();
+        const abs = this._absUrl(src);
+        if (this._blobCache.has(abs)) return;
+
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+        try {
+            const res = await fetch(abs, ctrl ? { signal: ctrl.signal } : undefined);
+            if (res.ok) {
+                const blob = await res.blob();
+                this._blobCache.set(abs, URL.createObjectURL(blob));
+            }
+        } catch (_) {
+            // Fallback to normal streaming URL if fetch fails/times out
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+    }
+
     playAtlasTrack(src) {
         if (!src) { this.stopAtlasTrack(); return; }
         this._atlasTrackSrc = src;
@@ -52,7 +82,7 @@ class AudioEngine {
             return;
         }
         this.stopAtlasTrack();
-        const a = new Audio(src);
+        const a = new Audio(this.resolveSrc(src));
         a.datasetSrc = src;
         a.loop = true;
         a.volume = 0.55;
@@ -1173,6 +1203,18 @@ function renderPaperMap(scrollToBottom = true) {
         }
     }
 
+    // Cache card positions & preview canvases so scrolling causes zero DOM queries or layout reflows
+    _atlasCardMetrics = [];
+    _atlasCanvasRefs = [];
+    const allUnlockedCards = mapContentLayer.querySelectorAll('.map-card-node.unlocked');
+    allUnlockedCards.forEach(card => {
+        const y = parseFloat(card.style.top) || card.offsetTop;
+        const lvlId = card.dataset.levelId;
+        _atlasCardMetrics.push({ card, lvlId, y });
+        const canvas = card.querySelector('canvas');
+        if (canvas) _atlasCanvasRefs.push({ lvlId, canvas, card, y });
+    });
+
     if (scrollToBottom) {
         requestAnimationFrame(() => {
             const focusId = (pendingAtlasCelebration && pendingAtlasCelebration.levelId)
@@ -1439,21 +1481,24 @@ function focusAtlasCard(card, playMusic = true) {
     }
 }
 
+let _atlasCardMetrics = [];
+let _atlasCanvasRefs = [];
+let _atlasIsScrolling = false;
+let _atlasScrollStopTimer = null;
+let _atlasPreviewTick = 0;
+
 function getCenteredAtlasCard() {
-    if (appMode !== 'LEVELS' || !mapScrollContainer || !mapContentLayer) return null;
-    const viewRect = mapScrollContainer.getBoundingClientRect();
-    const centerY = viewRect.top + viewRect.height * 0.5;
+    if (appMode !== 'LEVELS' || !mapScrollContainer || !_atlasCardMetrics.length) return null;
+    const centerY = mapScrollContainer.scrollTop + mapScrollContainer.clientHeight * 0.5;
 
     let bestCard = null;
     let bestDist = Infinity;
-    const cards = mapContentLayer.querySelectorAll('.map-card-node.unlocked');
-    for (const card of cards) {
-        const r = card.getBoundingClientRect();
-        const cardCenterY = r.top + r.height * 0.5;
-        const dist = Math.abs(cardCenterY - centerY);
+    for (let i = 0; i < _atlasCardMetrics.length; i++) {
+        const m = _atlasCardMetrics[i];
+        const dist = Math.abs(m.y - centerY);
         if (dist < bestDist) {
             bestDist = dist;
-            bestCard = card;
+            bestCard = m.card;
         }
     }
     return bestCard;
@@ -1571,6 +1616,13 @@ function startLevel(levelId, fromCheckpoint = false) {
     ufoGroup.position.set(UFO_X, ufoY, 0);
     ufoGroup.rotation.set(0, 0, 0);
 
+    if (activeLevel && activeLevel.bgm && activeLevel.bgm.src && !activeLevel.bgm.src.startsWith('blob:')) {
+        const cachedSrc = audio.resolveSrc(activeLevel.bgm.src);
+        if (cachedSrc !== activeLevel.bgm.src) {
+            activeLevel.bgm.src = cachedSrc;
+            activeLevel.bgm.load();
+        }
+    }
     if (activeLevel) activeLevel.reset(levelTime, lastCheckpointIndex);
 
     if (activeLevel && typeof activeLevel.getCameraPose === 'function') {
@@ -2084,7 +2136,7 @@ function animate() {
         }
     }
 
-    if (activeLevel) {
+    if (activeLevel && appMode !== 'LEVELS' && appMode !== 'SHOP') {
         const hit = activeLevel.update(dt, totalTime, appMode, levelTime, ufoY, invulnTimer);
         if (hit && appMode === 'PLAYING') triggerCrash();
     }
@@ -2291,15 +2343,21 @@ function animate() {
         renderer.render(scene, camera);
     }
 
-    // Smooth 60 FPS scissor-rendered previews for all ON-SCREEN Atlas cards
-    if (appMode === 'LEVELS') {
-        const viewRect = mapScrollContainer.getBoundingClientRect();
-        for (const [lvlId, canvasId] of ATLAS_PREVIEWS) {
-            const c = document.getElementById(canvasId);
-            if (!c) continue;
-            const r = c.getBoundingClientRect();
-            if (r.bottom >= viewRect.top - 120 && r.top <= viewRect.bottom + 120) {
-                renderLiveLevelCard(lvlId, c, dt);
+    // Smooth Atlas previews: pause WebGL-to-2D readbacks while scrolling so mobile swipe stays locked at 60 FPS
+    if (appMode === 'LEVELS' && !_atlasIsScrolling && _atlasCanvasRefs.length) {
+        const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+        _atlasPreviewTick += dt;
+        if (!isMobile || _atlasPreviewTick >= 0.033) {
+            const stepDt = isMobile ? _atlasPreviewTick : dt;
+            _atlasPreviewTick = 0;
+            const scrollTop = mapScrollContainer.scrollTop;
+            const scrollBot = scrollTop + mapScrollContainer.clientHeight;
+            for (let i = 0; i < _atlasCanvasRefs.length; i++) {
+                const item = _atlasCanvasRefs[i];
+                if (isMobile && !item.card.classList.contains('atlas-focused')) continue;
+                if (item.y + 180 >= scrollTop && item.y - 180 <= scrollBot) {
+                    renderLiveLevelCard(item.lvlId, item.canvas, stepDt);
+                }
             }
         }
     }
@@ -2307,36 +2365,114 @@ function animate() {
 
 const _mapPreviewCache = {};
 
+function ensureAtlasPreviewScene(levelId) {
+    if (_mapPreviewCache[levelId] || !window.LevelRegistry.modules.has(levelId)) {
+        return _mapPreviewCache[levelId] || null;
+    }
+    const pScene = new THREE.Scene();
+    pScene.background = new THREE.Color(0x161b2e);
+    pScene.fog = new THREE.Fog(0x161b2e, 16, 66);
+
+    pScene.add(new THREE.HemisphereLight(0xaec4dc, 0x1b222b, 0.82));
+    const pSun = new THREE.DirectionalLight(0xd6e6f7, 1.05);
+    pSun.position.set(-14, 22, 16);
+    pScene.add(pSun);
+    const pRim = new THREE.DirectionalLight(0x7d98b5, 0.48);
+    pRim.position.set(16, -8, -14);
+    pScene.add(pRim);
+    const pLightning = new THREE.DirectionalLight(0xe6f2ff, 0);
+    pLightning.position.set(8, 28, 12);
+    pScene.add(pLightning);
+
+    const pLevel = window.LevelRegistry.create(levelId, {
+        scene: pScene,
+        audio: { enabled: false, setRainVolume() {}, playThunder() {}, playGem() {} },
+        lightningLight: pLightning,
+        onGemCollected() {},
+        onShake() {}
+    });
+
+    _mapPreviewCache[levelId] = { scene: pScene, level: pLevel };
+    return _mapPreviewCache[levelId];
+}
+
+let _bootPreloadPromise = null;
+let _bootPreloadPct = 0;
+let _bootPreloadLabel = 'PREPARING VYOTHARA...';
+
+function _setBootProgress(pct, label) {
+    _bootPreloadPct = Math.max(_bootPreloadPct, Math.min(100, Math.round(pct)));
+    if (label) _bootPreloadLabel = label;
+    if (appMode === 'LOADING') {
+        if (loadingBarFill) loadingBarFill.style.width = `${_bootPreloadPct}%`;
+        if (loadingLabel) loadingLabel.textContent = `${_bootPreloadLabel} ${_bootPreloadPct}%`;
+    }
+}
+
+async function preloadAllGameAssets() {
+    const nextFrame = () => new Promise(r => requestAnimationFrame(r));
+    _setBootProgress(4, 'LOADING FONTS...');
+    if (document.fonts && document.fonts.ready) {
+        await Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 3000))]);
+    }
+
+    // 1. Build all registered World Atlas 3D preview scenes & collect every soundtrack URL
+    const audioUrls = new Set();
+    if (audio.menuBgm && audio.menuBgm.src) audioUrls.add(audio.menuBgm.src);
+    if (Array.isArray(audio.thunderSfx)) {
+        audio.thunderSfx.forEach(s => { if (s && s.src) audioUrls.add(s.src); });
+    }
+
+    const levelIds = ATLAS_PREVIEWS.map(([id]) => id).filter(id => window.LevelRegistry.modules.has(id));
+    for (let i = 0; i < levelIds.length; i++) {
+        const entry = ensureAtlasPreviewScene(levelIds[i]);
+        if (entry && entry.level && entry.level.bgm && entry.level.bgm.src) {
+            audioUrls.add(entry.level.bgm.src);
+        }
+        _setBootProgress(8 + ((i + 1) / Math.max(1, levelIds.length)) * 22, `CHARTING REALMS (${i + 1}/${levelIds.length})...`);
+        await nextFrame();
+    }
+
+    // 2. Fetch 100% of audio files into RAM Blob URLs (3 concurrent downloads for smooth mobile speed)
+    const urls = Array.from(audioUrls);
+    let doneCount = 0;
+    const queue = urls.slice();
+    const worker = async () => {
+        while (queue.length) {
+            const url = queue.shift();
+            await audio.preloadAudioUrl(url);
+            doneCount++;
+            _setBootProgress(30 + (doneCount / Math.max(1, urls.length)) * 68, `LOADING SOUNDTRACKS (${doneCount}/${urls.length})...`);
+        }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+
+    // 3. Swap core AudioEngine & active level audio elements to instant RAM Blob URLs
+    if (audio.menuBgm && audio.menuBgm.src) {
+        const b = audio.resolveSrc(audio.menuBgm.src);
+        if (b !== audio.menuBgm.src) { audio.menuBgm.src = b; audio.menuBgm.load(); }
+    }
+    if (Array.isArray(audio.thunderSfx)) {
+        audio.thunderSfx.forEach(s => {
+            if (s && s.src) {
+                const b = audio.resolveSrc(s.src);
+                if (b !== s.src) { s.src = b; s.load(); }
+            }
+        });
+    }
+    if (activeLevel && activeLevel.bgm && activeLevel.bgm.src) {
+        const b = audio.resolveSrc(activeLevel.bgm.src);
+        if (b !== activeLevel.bgm.src) { activeLevel.bgm.src = b; activeLevel.bgm.load(); }
+    }
+
+    _setBootProgress(100, 'REALMS READY');
+}
+
 function renderLiveLevelCard(levelId, targetCanvas, dt) {
     const pCtx = targetCanvas.getContext('2d');
 
     // Always use a dedicated, clean 3D preview scene (never the finished/outro gameplay scene)
-    if (!_mapPreviewCache[levelId] && window.LevelRegistry.modules.has(levelId)) {
-        const pScene = new THREE.Scene();
-        pScene.background = new THREE.Color(0x161b2e);
-        pScene.fog = new THREE.Fog(0x161b2e, 16, 66);
-
-        pScene.add(new THREE.HemisphereLight(0xaec4dc, 0x1b222b, 0.82));
-        const pSun = new THREE.DirectionalLight(0xd6e6f7, 1.05);
-        pSun.position.set(-14, 22, 16);
-        pScene.add(pSun);
-        const pRim = new THREE.DirectionalLight(0x7d98b5, 0.48);
-        pRim.position.set(16, -8, -14);
-        pScene.add(pRim);
-        const pLightning = new THREE.DirectionalLight(0xe6f2ff, 0);
-        pLightning.position.set(8, 28, 12);
-        pScene.add(pLightning);
-
-        const pLevel = window.LevelRegistry.create(levelId, {
-            scene: pScene,
-            audio: { enabled: false, setRainVolume() {}, playThunder() {}, playGem() {} },
-            lightningLight: pLightning,
-            onGemCollected() {},
-            onShake() {}
-        });
-
-        _mapPreviewCache[levelId] = { scene: pScene, level: pLevel };
-    }
+    ensureAtlasPreviewScene(levelId);
 
     const entry = _mapPreviewCache[levelId];
     if (entry && entry.level) {
@@ -2408,6 +2544,10 @@ function bindEvents() {
     if (mapScrollContainer) {
         mapScrollContainer.addEventListener('scroll', () => {
             if (appMode !== 'LEVELS') return;
+            _atlasIsScrolling = true;
+            clearTimeout(_atlasScrollStopTimer);
+            _atlasScrollStopTimer = setTimeout(() => { _atlasIsScrolling = false; }, 140);
+
             if (!_atlasRafPending) {
                 _atlasRafPending = true;
                 requestAnimationFrame(() => {
@@ -2728,17 +2868,40 @@ function playIntro() {
         // Unlock browser audio & enter Android landscape fullscreen on first tap
         audio.init();
         enterAndroidFullscreenLandscape();
-        audio.startMenuMusic();
 
-        screen.classList.add('out');                 // 1. fade to full black
+        // Keep Main Menu hidden and show the 2D UFO loading screen until ALL game assets finish loading
+        appMode = 'LOADING';
+        if (menuScreen) menuScreen.classList.add('hidden');
+        if (loadingQuote) loadingQuote.textContent = MAP_QUOTES[Math.floor(Math.random() * MAP_QUOTES.length)];
+        if (loadingBarFill) loadingBarFill.style.width = `${_bootPreloadPct}%`;
+        if (loadingLabel) loadingLabel.textContent = `${_bootPreloadLabel} ${_bootPreloadPct}%`;
+        if (loadingScreen) loadingScreen.classList.remove('hidden');
+
+        screen.classList.add('out');
         setTimeout(() => {
-            screen.classList.add('reveal-menu');     // 2. then fade in the menu
-            if (menuScreen) menuScreen.classList.add('menu-ready');
+            window.removeEventListener('keydown', skip, true);
+            screen.remove();
+        }, 650);
+
+        const enterMainMenu = () => {
+            if (loadingBarFill) loadingBarFill.style.width = '100%';
+            if (loadingLabel) loadingLabel.textContent = 'REALMS READY 100%';
             setTimeout(() => {
-                window.removeEventListener('keydown', skip, true);
-                screen.remove();
-            }, 900);
-        }, 900);
+                appMode = 'MENU';
+                if (menuScreen) {
+                    menuScreen.classList.remove('hidden');
+                    menuScreen.classList.add('menu-ready');
+                }
+                audio.startMenuMusic();
+                requestAnimationFrame(() => {
+                    requestAnimationFrame(() => {
+                        if (loadingScreen) loadingScreen.classList.add('hidden');
+                    });
+                });
+            }, 280);
+        };
+
+        Promise.resolve(_bootPreloadPromise).then(enterMainMenu);
     }
 
     function skip(e) {
@@ -2774,7 +2937,8 @@ window.addEventListener('load', () => {
     if (qualityToggleBtn) qualityToggleBtn.textContent = highQuality ? 'HIGH' : 'BALANCED';
     updateSoundButtons();
     if (window.VyotharaShop) window.VyotharaShop.updateCoinDisplays();
-    audio.startMenuMusic();
+    if (menuScreen) menuScreen.classList.add('hidden');
+    _bootPreloadPromise = preloadAllGameAssets();
     clock.start();
     animate();
     playIntro();
