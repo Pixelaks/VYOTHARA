@@ -231,12 +231,16 @@ window.VyotharaShop = (() => {
             const raw = localStorage.getItem(STORAGE_KEY);
             if (raw) {
                 const parsed = JSON.parse(raw);
+                const ownedUfos = Array.isArray(parsed.ownedUfos) && parsed.ownedUfos.length ? parsed.ownedUfos : ['classic'];
+                if (!ownedUfos.includes('classic')) ownedUfos.unshift('classic');
+                const ownedFlames = Array.isArray(parsed.ownedFlames) && parsed.ownedFlames.length ? parsed.ownedFlames : ['amber'];
+                if (!ownedFlames.includes('amber')) ownedFlames.unshift('amber');
                 return {
-                    coins: Number(parsed.coins) || 0,
-                    ownedUfos: Array.isArray(parsed.ownedUfos) ? parsed.ownedUfos : ['classic'],
-                    ownedFlames: Array.isArray(parsed.ownedFlames) ? parsed.ownedFlames : ['amber'],
-                    equippedUfo: parsed.equippedUfo || 'classic',
-                    equippedFlame: parsed.equippedFlame || 'amber'
+                    coins: Math.max(0, Math.floor(Number(parsed.coins) || 0)),
+                    ownedUfos,
+                    ownedFlames,
+                    equippedUfo: ownedUfos.includes(parsed.equippedUfo) ? parsed.equippedUfo : 'classic',
+                    equippedFlame: ownedFlames.includes(parsed.equippedFlame) ? parsed.equippedFlame : 'amber'
                 };
             }
         } catch (_) {}
@@ -250,6 +254,10 @@ window.VyotharaShop = (() => {
     }
 
     let state = loadState();
+    window.addEventListener('pagehide', save);
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') save();
+    });
     let activeTab = 'ufos';
     const previewCache = {};
     let previewCamera = null;
@@ -743,9 +751,18 @@ window.VyotharaShop = (() => {
             }
             entry.built.flameGroup.scale.set(1.0, isUfoTab ? 0.82 : 1.08, 1.0);
 
+            const pw = canvas.width, ph = canvas.height;
+            const dpr = renderer.getPixelRatio();
+            renderer.setScissorTest(true);
+            renderer.setViewport(0, 0, pw / dpr, ph / dpr);
+            renderer.setScissor(0, 0, pw / dpr, ph / dpr);
             renderer.render(entry.scene, previewCamera);
+            renderer.setScissorTest(false);
+            renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+
             const ctx = canvas.getContext('2d');
-            ctx.drawImage(renderer.domElement, 0, 0, canvas.width, canvas.height);
+            const srcY = renderer.domElement.height - ph;
+            ctx.drawImage(renderer.domElement, 0, srcY, pw, ph, 0, 0, pw, ph);
         });
     }
 
