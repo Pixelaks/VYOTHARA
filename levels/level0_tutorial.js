@@ -38,6 +38,12 @@ class Level0_Tutorial {
             { time: 10.6, done: false, title: 'COLLECT THE GEM',    sub: 'Relic Gems save checkpoints and earn bonus stars.' }
         ];
 
+        this.bgmVolume = 0.7;
+        this.bgm = new Audio('music/Tutorial.mp3');
+        this.bgm.preload = 'auto';
+        this.bgm.loop = true;
+        this.bgm.volume = this.bgmVolume;
+
         this._dustTex = this._createGlowTex();
         this._initMaterials();
         this._initSkyAndSun();
@@ -368,7 +374,22 @@ class Level0_Tutorial {
         this.gems.push({ mesh: g, baseY: yPos, index: 0 });
     }
 
+    _syncMusic(mode) {
+        if (!this.ctx.audio || !this.ctx.audio.enabled) {
+            if (!this.bgm.paused) this.bgm.pause();
+            return;
+        }
+        if (mode === 'PLAYING' || mode === 'READY' || mode === 'TUTORIAL_FREEZE') {
+            this.bgm.volume = this.bgmVolume;
+            if (this.bgm.paused) this.bgm.play().catch(() => {});
+        } else if (!this.bgm.paused) {
+            this.bgm.pause();
+        }
+    }
+
     reset() {
+        this.bgm.pause();
+        try { this.bgm.currentTime = 0; } catch (_) {}
         this._cues.forEach(c => { c.done = false; });
         this._fallHintShown = false;
         this.gems.forEach(g => this.root.remove(g.mesh));
@@ -395,6 +416,7 @@ class Level0_Tutorial {
     }
 
     destroy() {
+        this.bgm.pause();
         this.ctx.scene.fog.near = 16;
         this.ctx.scene.fog.far = 66;
         this.ctx.scene.remove(this.root);
@@ -411,6 +433,7 @@ class Level0_Tutorial {
     }
 
     update(dt, totalT, mode, curLevelTime, playerY, invuln) {
+        this._syncMusic(mode);
         if (mode !== 'PAUSED' && mode !== 'TUTORIAL_FREEZE') {
             for (const chunk of this.chunks) {
                 chunk.position.x -= this.flightSpeed * 0.45 * dt;
