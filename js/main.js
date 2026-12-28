@@ -52,17 +52,42 @@ class AudioEngine {
         return this._blobCache.get(this._absUrl(src)) || src;
     }
 
+    async _getDiskCache() {
+        if (!('caches' in window)) return null;
+        if (!this._diskCachePromise) {
+            this._diskCachePromise = caches.open('vyothara-audio-v1').catch(() => null);
+        }
+        return this._diskCachePromise;
+    }
+
     async preloadAudioUrl(src, timeoutMs = 18000) {
         if (!src) return;
         if (!this._blobCache) this._blobCache = new Map();
         const abs = this._absUrl(src);
         if (this._blobCache.has(abs)) return;
 
+        // 1. Try instant load from persistent device storage first
+        const diskCache = await this._getDiskCache();
+        if (diskCache) {
+            try {
+                const cached = await diskCache.match(abs);
+                if (cached) {
+                    const blob = await cached.blob();
+                    this._blobCache.set(abs, URL.createObjectURL(blob));
+                    return;
+                }
+            } catch (_) {}
+        }
+
+        // 2. First time only: download and store permanently on the device
         const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
         try {
             const res = await fetch(abs, ctrl ? { signal: ctrl.signal } : undefined);
             if (res.ok) {
+                if (diskCache) {
+                    diskCache.put(abs, res.clone()).catch(() => {});
+                }
                 const blob = await res.blob();
                 this._blobCache.set(abs, URL.createObjectURL(blob));
             }
@@ -684,7 +709,7 @@ function updateViewportSize() {
     camera.updateProjectionMatrix();
 
     const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-    const maxDpr = isMobile ? (highQuality ? 1.85 : 1.25) : (highQuality ? 2 : 1);
+    const maxDpr = isMobile ? (highQuality ? 2.25 : 1.25) : (highQuality ? 2 : 1);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
     renderer.setSize(w, h);
 }
@@ -2580,7 +2605,7 @@ function getAtlasPreviewRenderer() {
             alpha: false,
             powerPreference: 'high-performance'
         });
-        _atlasPreviewRenderer.setPixelRatio(1);
+        _atlasPreviewRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, highQuality ? 1.5 : 1));
         _atlasPreviewRenderer.setSize(320, 146, false);
         _atlasPreviewRenderer.domElement.className = 'atlas-live-webgl-canvas';
     }
@@ -2994,19 +3019,31 @@ function playIntro() {
         audio.init();
         enterAndroidFullscreenLandscape();
 
-        // Keep Main Menu hidden and show the 2D UFO loading screen until ALL game assets finish loading
+        screen.classList.add('out');
+        setTimeout(() => {
+            window.removeEventListener('keydown', skip, true);
+            screen.remove();
+        }, 650);
+
+        // If already cached on device and finished during intro, go straight to Main Menu
+        if (_bootPreloadPct >= 100) {
+            appMode = 'MENU';
+            if (loadingScreen) loadingScreen.classList.add('hidden');
+            if (menuScreen) {
+                menuScreen.classList.remove('hidden');
+                menuScreen.classList.add('menu-ready');
+            }
+            audio.startMenuMusic();
+            return;
+        }
+
+        // First-time download: show the 2D UFO loading screen until all assets finish caching
         appMode = 'LOADING';
         if (menuScreen) menuScreen.classList.add('hidden');
         if (loadingQuote) loadingQuote.textContent = MAP_QUOTES[Math.floor(Math.random() * MAP_QUOTES.length)];
         if (loadingBarFill) loadingBarFill.style.width = `${_bootPreloadPct}%`;
         if (loadingLabel) loadingLabel.textContent = `${_bootPreloadLabel} ${_bootPreloadPct}%`;
         if (loadingScreen) loadingScreen.classList.remove('hidden');
-
-        screen.classList.add('out');
-        setTimeout(() => {
-            window.removeEventListener('keydown', skip, true);
-            screen.remove();
-        }, 650);
 
         const enterMainMenu = () => {
             if (loadingBarFill) loadingBarFill.style.width = '100%';
@@ -3027,6 +3064,9 @@ function playIntro() {
         };
 
         Promise.resolve(_bootPreloadPromise).then(enterMainMenu);
+```[cite: 7]
+
+If you ever update an MP3 file in the future, just bump `'vyothara-audio-v1'` to `'vyothara-audio-v2'` so devices fetch the new version.
     }
 
     function skip(e) {
