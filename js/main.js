@@ -12,11 +12,15 @@ class AudioEngine {
         this.rainGain = null;
         this.rainSource = null;
 
+        // Saved music volume (0.0 to 1.0, default 100%)
+        const savedVol = parseFloat(localStorage.getItem('vyothara_music_vol'));
+        this.musicVolume = Number.isFinite(savedVol) ? Math.max(0, Math.min(1, savedVol)) : 1.0;
+
         // Continuous Main Menu & World Atlas music
         this.menuBgm = new Audio('music/Across the Realms.mp3');
         this.menuBgm.loop = true;
         this.menuBgm.preload = 'auto';
-        this.menuBgm.volume = 0.65;
+        this.menuBgm.volume = 0.65 * this.musicVolume;
 
         // Thunder SFX pool for Main Menu lightning strikes
         this.thunderSfx = [
@@ -40,6 +44,25 @@ class AudioEngine {
     stopMenuMusic() {
         if (!this.menuBgm.paused) {
             this.menuBgm.pause();
+        }
+    }
+
+    syncLevelMusicVolume(lvl) {
+        if (!lvl) return;
+        if (lvl._baseBgmVolume === undefined) {
+            lvl._baseBgmVolume = typeof lvl.bgmVolume === 'number' ? lvl.bgmVolume : 0.7;
+        }
+        lvl.bgmVolume = lvl._baseBgmVolume * this.musicVolume;
+        if (lvl.bgm) lvl.bgm.volume = lvl.bgmVolume;
+    }
+
+    setMusicVolume(vol) {
+        this.musicVolume = Math.max(0, Math.min(1, vol));
+        try { localStorage.setItem('vyothara_music_vol', this.musicVolume.toFixed(2)); } catch (_) {}
+        this.menuBgm.volume = 0.65 * this.musicVolume;
+        if (this.atlasBgm) this.atlasBgm.volume = 0.55 * this.musicVolume;
+        if (typeof activeLevel !== 'undefined' && activeLevel) {
+            this.syncLevelMusicVolume(activeLevel);
         }
     }
 
@@ -110,7 +133,7 @@ class AudioEngine {
         const a = new Audio(this.resolveSrc(src));
         a.datasetSrc = src;
         a.loop = true;
-        a.volume = 0.55;
+        a.volume = 0.55 * this.musicVolume;
         this.atlasBgm = a;
         a.play().catch(() => {});
     }
@@ -143,6 +166,44 @@ class AudioEngine {
                 s.currentTime = 0;
             } catch (_) {}
         });
+    }
+
+    lockMediaSession() {
+        if (!('mediaSession' in navigator)) return;
+        try {
+            navigator.mediaSession.metadata = null;
+            navigator.mediaSession.playbackState = 'none';
+            const noop = () => {};
+            ['play', 'pause', 'stop', 'seekbackward', 'seekforward', 'previoustrack', 'nexttrack'].forEach(action => {
+                try { navigator.mediaSession.setActionHandler(action, noop); } catch (_) {}
+            });
+        } catch (_) {}
+    }
+
+    suspendAllAudio() {
+        this.setRainVolume(0);
+        this.stopMenuMusic();
+        this.stopThunder();
+        if (this.atlasBgm && !this.atlasBgm.paused) this.atlasBgm.pause();
+        if (typeof activeLevel !== 'undefined' && activeLevel && activeLevel.bgm && !activeLevel.bgm.paused) {
+            activeLevel.bgm.pause();
+        }
+        if (this.ctx && this.ctx.state === 'running') {
+            this.ctx.suspend().catch(() => {});
+        }
+    }
+
+    resumeForegroundAudio() {
+        if (!this.enabled) return;
+        if (this.ctx && this.ctx.state === 'suspended') {
+            this.ctx.resume().catch(() => {});
+        }
+        if (typeof appMode === 'undefined') return;
+        if (['MENU', 'SHOP'].includes(appMode)) {
+            this.startMenuMusic();
+        } else if (appMode === 'LEVELS' && this._atlasTrackSrc) {
+            this.playAtlasTrack(this._atlasTrackSrc);
+        }
     }
 
     init() {
@@ -1186,6 +1247,8 @@ function renderPaperMap(scrollToBottom = true) {
         loadedLevelCount += 8;
         renderPaperMap(false);
         mapScrollContainer.scrollTop += (mapScrollContainer.scrollHeight - prevHeight);
+        prewarmAllAtlasCards();
+        updateAtlasMusic();
     });
     topExpand.appendChild(moreBtn);
     mapContentLayer.appendChild(topExpand);
@@ -1568,16 +1631,17 @@ function focusAtlasCard(card, playMusic = true) {
             tintLayer.style.backgroundColor = pal.tint;
         }
 
-        // Mount the dedicated 60 FPS WebGL preview canvas straight into this card (zero drawImage copy)
+        }
+
+    if (playMusic) {
+        // Mount the live WebGL preview only after scrolling settles (prevents Android GPU layer stalls)
         const artBox = card.querySelector('.map-card-art');
         const liveCanvas = getAtlasPreviewRenderer().domElement;
         if (artBox && liveCanvas.parentNode !== artBox) {
             renderFocusedAtlasCard(0.016);
             artBox.appendChild(liveCanvas);
         }
-    }
 
-    if (playMusic) {
         const entry = _mapPreviewCache[lvlId];
         const src = entry && entry.level && entry.level.bgm ? entry.level.bgm.src : null;
         if (src) {
@@ -1674,11 +1738,7 @@ function startLevel(levelId, fromCheckpoint = false) {
     hideAllScreens();
     hud.classList.remove('hidden');
     audio.stopAtlasTrack();
-    if (levelId === 'level_0') {
-        audio.startMenuMusic();
-    } else {
-        audio.stopMenuMusic();
-    }
+    audio.stopMenuMusic();
     clearBlastEffects();
 
     currentLevelId = levelId;
@@ -1735,7 +1795,10 @@ function startLevel(levelId, fromCheckpoint = false) {
             activeLevel.bgm.load();
         }
     }
-    if (activeLevel) activeLevel.reset(levelTime, lastCheckpointIndex);
+    if (activeLevel) {
+        audio.syncLevelMusicVolume(activeLevel);
+        activeLevel.reset(levelTime, lastCheckpointIndex);
+    }
 
     if (activeLevel && typeof activeLevel.getCameraPose === 'function') {
         const pose = activeLevel.getCameraPose(0, levelTime);
@@ -2484,8 +2547,8 @@ function animate() {
         renderer.render(scene, camera);
     }
 
-    // Direct 60 FPS WebGL preview inside the focused Atlas card (zero drawImage stalls)
-    if (appMode === 'LEVELS' && _focusedAtlasLevelId) {
+    // Direct 60 FPS WebGL preview inside the focused Atlas card (paused mid-scroll for smooth Android touch)
+    if (appMode === 'LEVELS' && _focusedAtlasLevelId && !_atlasIsScrolling) {
         renderFocusedAtlasCard(dt);
     }
 }
@@ -2544,7 +2607,7 @@ async function preloadAllGameAssets() {
     }
 
     // 1. Build all registered World Atlas 3D preview scenes & collect every soundtrack URL
-    const audioUrls = new Set();
+    const audioUrls = new Set(['music/Tutorial.mp3']);
     if (audio.menuBgm && audio.menuBgm.src) audioUrls.add(audio.menuBgm.src);
     if (Array.isArray(audio.thunderSfx)) {
         audio.thunderSfx.forEach(s => { if (s && s.src) audioUrls.add(s.src); });
@@ -2709,6 +2772,110 @@ function bindEvents() {
             clearTimeout(_atlasMusicTimer);
             _atlasMusicTimer = setTimeout(updateAtlasMusic, 110);
         }, { passive: true });
+
+        // Smooth 60 FPS spring-physics elastic overscroll (no CSS transition conflicts)
+        mapScrollContainer.style.overscrollBehaviorY = 'none';
+        mapScrollContainer.style.willChange = 'transform';
+        mapScrollContainer.style.transition = 'none';
+        let _pullAnchorY = null;
+        let _lastTouchY = 0;
+        let _elasticTarget = 0;
+        let _elasticCurrent = 0;
+        let _elasticRaf = null;
+        let _wheelReleaseTimer = null;
+        let _wheelLocked = false;
+        let _wheelUnlockTimer = null;
+
+        const stepElasticSpring = () => {
+            const ease = _pullAnchorY !== null ? 0.32 : (_elasticTarget !== 0 ? 0.25 : 0.095);
+            _elasticCurrent += (_elasticTarget - _elasticCurrent) * ease;
+
+            if (Math.abs(_elasticCurrent) < 0.25 && Math.abs(_elasticTarget) < 0.25) {
+                _elasticCurrent = 0;
+                _elasticTarget = 0;
+                mapScrollContainer.style.transform = '';
+                _elasticRaf = null;
+                return;
+            }
+
+            mapScrollContainer.style.transform = `translate3d(0, ${_elasticCurrent.toFixed(2)}px, 0)`;
+            _elasticRaf = requestAnimationFrame(stepElasticSpring);
+        };
+
+        const kickElastic = () => {
+            if (!_elasticRaf) _elasticRaf = requestAnimationFrame(stepElasticSpring);
+        };
+
+        const releaseElasticPull = () => {
+            _pullAnchorY = null;
+            clearTimeout(_wheelReleaseTimer);
+            _elasticTarget = 0;
+            kickElastic();
+        };
+
+        mapScrollContainer.addEventListener('scroll', () => {
+            if (_elasticTarget === 0 && _elasticCurrent === 0) return;
+            const maxScroll = mapScrollContainer.scrollHeight - mapScrollContainer.clientHeight;
+            const st = mapScrollContainer.scrollTop;
+            if (st > 2 && st < maxScroll - 2) {
+                _pullAnchorY = null;
+                _elasticTarget = 0;
+                kickElastic();
+            }
+        }, { passive: true });
+
+        mapScrollContainer.addEventListener('touchstart', (e) => {
+            if (appMode !== 'LEVELS' || !e.touches.length) return;
+            _lastTouchY = e.touches[0].clientY;
+            _pullAnchorY = null;
+        }, { passive: true });
+
+        mapScrollContainer.addEventListener('touchmove', (e) => {
+            if (appMode !== 'LEVELS' || !e.touches.length) return;
+            const y = e.touches[0].clientY;
+            const stepY = y - _lastTouchY;
+            _lastTouchY = y;
+
+            const maxScroll = mapScrollContainer.scrollHeight - mapScrollContainer.clientHeight;
+            const st = mapScrollContainer.scrollTop;
+            const atTop = st <= 1;
+            const atBottom = st >= maxScroll - 1;
+
+            if ((atTop && (_elasticTarget > 0 || stepY > 0)) || (atBottom && (_elasticTarget < 0 || stepY < 0))) {
+                if (_pullAnchorY === null) _pullAnchorY = y;
+                const raw = y - _pullAnchorY;
+                if ((atTop && raw > 0) || (atBottom && raw < 0)) {
+                    _elasticTarget = Math.sign(raw) * (115 * (1 - Math.exp(-Math.abs(raw) / 220)));
+                    kickElastic();
+                } else {
+                    releaseElasticPull();
+                }
+            } else if (_elasticTarget !== 0) {
+                releaseElasticPull();
+            }
+        }, { passive: true });
+
+        mapScrollContainer.addEventListener('touchend', releaseElasticPull, { passive: true });
+        mapScrollContainer.addEventListener('touchcancel', releaseElasticPull, { passive: true });
+
+        mapScrollContainer.addEventListener('wheel', (e) => {
+            if (appMode !== 'LEVELS') return;
+
+            // One bounce per wheel gesture: ignore the rest until the events stop
+            clearTimeout(_wheelUnlockTimer);
+            _wheelUnlockTimer = setTimeout(() => { _wheelLocked = false; }, 200);
+            if (_wheelLocked) return;
+
+            const maxScroll = mapScrollContainer.scrollHeight - mapScrollContainer.clientHeight;
+            const st = mapScrollContainer.scrollTop;
+            if ((st <= 1 && e.deltaY < 0) || (st >= maxScroll - 1 && e.deltaY > 0)) {
+                _wheelLocked = true;
+                _elasticTarget = -Math.sign(e.deltaY) * 90;
+                kickElastic();
+                clearTimeout(_wheelReleaseTimer);
+                _wheelReleaseTimer = setTimeout(releaseElasticPull, 130);
+            }
+        }, { passive: true });
     }
     window.addEventListener('pointerdown', enterAndroidFullscreenLandscape, { passive: true });
     window.addEventListener('click', unlockMenuAudio, { passive: true });
@@ -2840,6 +3007,40 @@ function bindEvents() {
     hudSoundBtn.addEventListener('click', toggleSound);
     menuSoundBtn.addEventListener('click', toggleSound);
 
+    // Music Volume (- / slider / +) row inside Options
+    if (menuSoundBtn && !document.getElementById('music-vol-row')) {
+        const soundRow = menuSoundBtn.parentElement;
+        if (soundRow && soundRow.parentElement) {
+            const row = document.createElement('div');
+            row.id = 'music-vol-row';
+            row.className = soundRow.className;
+            row.style.gap = '10px';
+            const pct = Math.round(audio.musicVolume * 100);
+            row.innerHTML = `
+                <span>MUSIC VOLUME</span>
+                <div style="display:flex;align-items:center;gap:8px;">
+                    <button id="music-vol-down" type="button" style="width:28px;height:28px;border-radius:6px;border:1px solid rgba(255,255,255,0.28);background:rgba(255,255,255,0.1);color:#fff;font-weight:700;cursor:pointer;">−</button>
+                    <input id="music-vol-slider" type="range" min="0" max="100" step="5" value="${pct}" style="width:96px;accent-color:#facc15;cursor:pointer;">
+                    <button id="music-vol-up" type="button" style="width:28px;height:28px;border-radius:6px;border:1px solid rgba(255,255,255,0.28);background:rgba(255,255,255,0.1);color:#fff;font-weight:700;cursor:pointer;">+</button>
+                    <span id="music-vol-label" style="min-width:38px;text-align:right;font-size:12px;opacity:0.9;">${pct}%</span>
+                </div>
+            `;
+            soundRow.parentElement.insertBefore(row, soundRow.nextSibling);
+
+            const slider = row.querySelector('#music-vol-slider');
+            const label = row.querySelector('#music-vol-label');
+            const applyVol = (val) => {
+                const clamped = Math.max(0, Math.min(100, val));
+                slider.value = String(clamped);
+                label.textContent = `${clamped}%`;
+                audio.setMusicVolume(clamped / 100);
+            };
+            slider.addEventListener('input', () => applyVol(parseInt(slider.value, 10)));
+            row.querySelector('#music-vol-down').addEventListener('click', () => applyVol(parseInt(slider.value, 10) - 10));
+            row.querySelector('#music-vol-up').addEventListener('click', () => applyVol(parseInt(slider.value, 10) + 10));
+        }
+    }
+
     
 
     const openPausePanel = () => {
@@ -2958,6 +3159,23 @@ function bindEvents() {
     document.addEventListener('fullscreenchange', onFsExit);
     document.addEventListener('webkitfullscreenchange', onFsExit);
 
+    // Block Android notification media pause controls & silence all audio when backgrounded/closed
+    audio.lockMediaSession();
+    const handleBackground = () => {
+        if (appMode === 'PLAYING') openPausePanel();
+        audio.suspendAllAudio();
+    };
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+            handleBackground();
+        } else {
+            audio.lockMediaSession();
+            audio.resumeForegroundAudio();
+        }
+    });
+    window.addEventListener('pagehide', handleBackground);
+    window.addEventListener('beforeunload', handleBackground);
+
     
 
     document.getElementById('resume-btn').addEventListener('click', () => {
@@ -2990,7 +3208,11 @@ function bindEvents() {
 
     const handleViewportChange = () => {
         updateViewportSize();
-        if (appMode === 'LEVELS') renderPaperMap(false);
+        if (appMode === 'LEVELS') {
+            renderPaperMap(false);
+            prewarmAllAtlasCards();
+            updateAtlasMusic();
+        }
     };
     window.addEventListener('resize', handleViewportChange);
     window.addEventListener('orientationchange', () => {
@@ -3064,9 +3286,6 @@ function playIntro() {
         };
 
         Promise.resolve(_bootPreloadPromise).then(enterMainMenu);
-```[cite: 7]
-
-If you ever update an MP3 file in the future, just bump `'vyothara-audio-v1'` to `'vyothara-audio-v2'` so devices fetch the new version.
     }
 
     function skip(e) {
