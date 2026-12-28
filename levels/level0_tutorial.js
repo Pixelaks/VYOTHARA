@@ -118,7 +118,8 @@ class Level0_Tutorial {
 
     /** A real 3D valley: meadow, river, forest, rolling hills, peaks and morning mist */
     _initFloatingSanctuary() {
-        const smooth = color => new THREE.MeshStandardMaterial({ color: new THREE.Color(color).multiplyScalar(0.62), roughness: 1, metalness: 0 });
+        const matCache = {};
+        const smooth = color => matCache[color] || (matCache[color] = new THREE.MeshLambertMaterial({ color: new THREE.Color(color).multiplyScalar(0.62) }));
         const flat = (parent, w, d, color, y, z) => {
             const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), smooth(color));
             m.rotation.x = -Math.PI / 2;
@@ -130,7 +131,8 @@ class Level0_Tutorial {
         flat(this.root, 600, 5, 0x68c4cc, -7.52, -9);     // river
 
         const ball = new THREE.IcosahedronGeometry(1, 2);
-        const cone = new THREE.ConeGeometry(1, 1, 9);
+        const smallBall = new THREE.IcosahedronGeometry(1, 1);
+        const cone = new THREE.ConeGeometry(1, 1, 7);
         const trunk = new THREE.CylinderGeometry(0.6, 1, 1, 7);
         const dummy = new THREE.Object3D();
 
@@ -176,12 +178,12 @@ class Level0_Tutorial {
             }));
 
             // bushes, stones, grass and flowers close to the path
-            scatter(ball, 0x4fa348, many(26, () => [rand(0, 90), -7.6, rand(-5, 8), rand(0.5, 1.2), rand(0.4, 0.9), rand(0.5, 1)]));
-            scatter(ball, 0xcfccba, many(22, () => [rand(0, 90), -7.55, rand(-12.8, -5.4), rand(0.2, 0.6), rand(0.15, 0.4), 0.4]));
+            scatter(smallBall, 0x4fa348, many(26, () => [rand(0, 90), -7.6, rand(-5, 8), rand(0.5, 1.2), rand(0.4, 0.9), rand(0.5, 1)]));
+            scatter(smallBall, 0xcfccba, many(22, () => [rand(0, 90), -7.55, rand(-12.8, -5.4), rand(0.2, 0.6), rand(0.15, 0.4), 0.4]));
             const clear = () => (rand(0, 1) < 0.65 ? rand(-4.5, 11) : rand(-24, -13)); // keeps off the river
             scatter(cone, 0x5da83e, many(650, () => [rand(0, 90), -7.3, clear(), 0.09, rand(0.3, 0.75), 0.09]));
             for (const color of [0xffffff, 0xffd94a, 0xff9fb8]) {
-                scatter(ball, color, many(75, () => [rand(0, 90), -7.2, clear(), 0.11, 0.09, 0.11]));
+                scatter(smallBall, color, many(75, () => [rand(0, 90), -7.2, clear(), 0.11, 0.09, 0.11]));
             }
 
             // soft ground mist between the layers
@@ -284,14 +286,21 @@ class Level0_Tutorial {
 
             const vine = new THREE.Group();
             half.add(vine);
+            const leafDummy = new THREE.Object3D();
+            const mossLeaves = new THREE.InstancedMesh(ball, this.matMoss, 11);
+            const creamBuds = new THREE.InstancedMesh(ball, this.matCream, 11);
+            let mIdx = 0, cIdx = 0;
             for (let j = 0; j < 22; j++) {
                 const a = j * 0.85;
-                const leaf = add(vine, ball, j % 2 ? this.matMoss : this.matCream,
-                    Math.cos(a) * 0.95, dir * (edge + 1.2 + j * 0.42), Math.sin(a) * 0.95, 0.34, 0.11, 0.2);
-                leaf.rotation.set(0, -a, 0.5 * dir);
-                if (j % 2 === 0) leaf.material = this.matMoss;
-                else leaf.scale.multiplyScalar(0.55);
+                const s = j % 2 === 0 ? 1 : 0.55;
+                leafDummy.position.set(Math.cos(a) * 0.95, dir * (edge + 1.2 + j * 0.42), Math.sin(a) * 0.95);
+                leafDummy.rotation.set(0, -a, 0.5 * dir);
+                leafDummy.scale.set(0.34 * s, 0.11 * s, 0.2 * s);
+                leafDummy.updateMatrix();
+                if (j % 2 === 0) mossLeaves.setMatrixAt(mIdx++, leafDummy.matrix);
+                else creamBuds.setMatrixAt(cIdx++, leafDummy.matrix);
             }
+            vine.add(mossLeaves, creamBuds);
 
             const hoopRing = add(half, hoop, this.matCrystal, 0, dir * (edge + 0.75), 0);
 
@@ -322,6 +331,8 @@ class Level0_Tutorial {
 
     _animateGate(obs, totalT) {
         const x = obs.group.position.x;
+        obs.group.visible = x < 46 && x > -16;
+        if (!obs.group.visible) return;
         const intro = this._clamp01((36 - x) / 14);
         // glide in with a small springy overshoot
         const u = intro - 1;
@@ -404,6 +415,7 @@ class Level0_Tutorial {
             for (const chunk of this.chunks) {
                 chunk.position.x -= this.flightSpeed * 0.45 * dt;
                 if (chunk.position.x < -135) chunk.position.x += 270;
+                chunk.visible = chunk.position.x > -115 && chunk.position.x < 120;
             }
             for (const cloud of this.clouds) {
                 cloud.position.x -= 0.5 * dt;
