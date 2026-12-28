@@ -548,6 +548,7 @@ const LEVEL_THEMES = [
     'Void Corridor', 'Crystal Storm', 'Echoes of Dusk', 'Astral Rift', 'Silent Horizon'
 ];
 let currentLevelId = localStorage.getItem('vyothara_last_level') || 'level_1';
+let atlasFocusLevelId = 'level_1';
 let runHadCrash = false;
 let pendingAtlasCelebration = null;
 const MAP_QUOTES = [
@@ -567,7 +568,7 @@ let _perfFrames = 0, _perfLastCheck = 0, _lowFpsStreak = 0;
 
 let scene, camera, renderer;
 let ambientLight, sunLight, rimLight, lightningLight;
-let ufoGroup, ufoShieldMesh, ufoRimLights = [], ufoCoreRing;
+let ufoGroup, ufoShieldMesh, ufoPhaseSparks, ufoRimLights = [], ufoCoreRing;
 let rocketFlameGroup, rocketOuterCone, rocketInnerCone, rocketLight;
 let thrusterFlare = 0.22;
 let fireTex, smokeTex, gemTex;
@@ -748,6 +749,58 @@ function buildUFO() {
     rocketInnerCone = built.innerCone;
     rocketLight = built.rocketLight;
     ufoShieldMesh = built.shieldMesh;
+    if (ufoShieldMesh) ufoShieldMesh.visible = false;
+
+    // Cache ship hull materials so holographic phase-shift restores cleanly
+    const phaseMats = [];
+    const seenMats = new Set();
+    ufoGroup.traverse(obj => {
+        if (!obj.isMesh || obj === ufoShieldMesh) return;
+        let p = obj;
+        while (p) {
+            if (p === rocketFlameGroup) return;
+            p = p.parent;
+        }
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        mats.forEach(m => {
+            if (m && !seenMats.has(m)) {
+                seenMats.add(m);
+                phaseMats.push({ mat: m, origTransparent: m.transparent, origOpacity: m.opacity });
+            }
+        });
+    });
+    ufoGroup.userData.phaseMats = phaseMats;
+    ufoGroup.userData._wasPhasing = false;
+
+    // 8 lightweight orbiting energy sparks (no bulky shield geometry)
+    ufoPhaseSparks = new THREE.Group();
+    ufoPhaseSparks.visible = false;
+    const sparkCount = 8;
+    const sparkList = [];
+    for (let i = 0; i < sparkCount; i++) {
+        const spMat = new THREE.SpriteMaterial({
+            map: gemTex,
+            color: i % 2 === 0 ? 0x7ef9ff : 0xffe699,
+            transparent: true,
+            opacity: 0.9,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false
+        });
+        const sp = new THREE.Sprite(spMat);
+        const baseSize = 0.22 + (i % 3) * 0.08;
+        sp.scale.set(baseSize, baseSize, 1);
+        ufoPhaseSparks.add(sp);
+        sparkList.push({
+            sprite: sp,
+            angle: (i / sparkCount) * Math.PI * 2,
+            speed: (i % 2 === 0 ? 1 : -1) * (3.2 + (i % 3) * 0.7),
+            radius: 1.05 + (i % 3) * 0.14,
+            yAmp: 0.28 + (i % 2) * 0.16,
+            baseSize
+        });
+    }
+    ufoPhaseSparks.userData.sparks = sparkList;
+    ufoGroup.add(ufoPhaseSparks);
 
     ufoGroup.position.set(UFO_X, ufoY, 0);
     ufoGroup.visible = wasVisible;
@@ -1220,7 +1273,7 @@ function renderPaperMap(scrollToBottom = true) {
     if (scrollToBottom) {
         requestAnimationFrame(() => {
             const focusId = (pendingAtlasCelebration && pendingAtlasCelebration.levelId)
-                || localStorage.getItem('vyothara_last_level') || currentLevelId || 'level_1';
+                || atlasFocusLevelId || 'level_1';
             const targetCard = mapContentLayer.querySelector(`.map-card-node[data-level-id="${focusId}"]`);
             if (targetCard) {
                 const centerY = targetCard.offsetTop - mapScrollContainer.clientHeight * 0.5;
@@ -1556,6 +1609,7 @@ function openLevelMap() {
 }
 
 function openShopScreen() {
+    atlasFocusLevelId = 'level_1';
     hideAllScreens();
     hud.classList.add('hidden');
     audio.stopAtlasTrack();
@@ -1566,6 +1620,7 @@ function openShopScreen() {
 }
 
 function returnToMainMenuWithLoading() {
+    atlasFocusLevelId = 'level_1';
     audio.setRainVolume(0);
     audio.stopAtlasTrack();
     if (activeLevel && activeLevel.bgm) activeLevel.bgm.pause();
@@ -1590,6 +1645,7 @@ function startLevel1(fromCheckpoint = false) {
 }
 
 function startLevel(levelId, fromCheckpoint = false) {
+    if (levelId !== 'level_0') atlasFocusLevelId = levelId;
     hideAllScreens();
     hud.classList.remove('hidden');
     audio.stopAtlasTrack();
@@ -1600,6 +1656,12 @@ function startLevel(levelId, fromCheckpoint = false) {
     }
     clearBlastEffects();
 
+    currentLevelId = levelId;
+    if (!fromCheckpoint) runHadCrash = false;
+    if (levelId !== 'level_0') {
+        try { localStorage.setItem('vyothara_last_level', levelId); } catch (_) {}
+    }
+
     const loadedId = activeLevel && activeLevel.constructor && activeLevel.constructor.META && activeLevel.constructor.META.id;
     if (loadedId !== levelId || !activeLevel) {
         if (activeLevel) {
@@ -1608,11 +1670,6 @@ function startLevel(levelId, fromCheckpoint = false) {
                 if (activeLevel.bgm) activeLevel.bgm.pause();
                 scene.remove(activeLevel.root);
             }
-        }
-        currentLevelId = levelId;
-        runHadCrash = false;
-        if (levelId !== 'level_0') {
-            try { localStorage.setItem('vyothara_last_level', levelId); } catch (_) {}
         }
         activeLevel = window.LevelRegistry.create(levelId, {
             scene,
@@ -2032,8 +2089,55 @@ function animate() {
             ufoGroup.userData.updateFlame(totalTime, thrusterFlare);
         }
 
-        ufoShieldMesh.visible = invulnTimer > 0;
-        if (invulnTimer > 0) ufoShieldMesh.rotation.y -= dt * 2.2;
+        if (ufoShieldMesh) ufoShieldMesh.visible = false;
+        const phaseMats = ufoGroup.userData && ufoGroup.userData.phaseMats;
+        if (invulnTimer > 0) {
+            ufoGroup.userData._wasPhasing = true;
+            // Smooth holographic shimmer that pulses faster in the final 0.85s warning window
+            const freq = invulnTimer < 0.85 ? 26.0 : 10.5;
+            const pulse = 0.5 + 0.5 * Math.sin(totalTime * freq);
+            const alphaMul = 0.34 + pulse * 0.54;
+            if (phaseMats) {
+                for (let i = 0; i < phaseMats.length; i++) {
+                    const pm = phaseMats[i];
+                    if (!pm.mat.transparent) {
+                        pm.mat.transparent = true;
+                        pm.mat.needsUpdate = true;
+                    }
+                    pm.mat.opacity = pm.origOpacity * alphaMul;
+                }
+            }
+            if (ufoPhaseSparks) {
+                ufoPhaseSparks.visible = true;
+                const fadeOut = Math.min(1, invulnTimer / 0.35);
+                const sparks = ufoPhaseSparks.userData.sparks;
+                for (let i = 0; i < sparks.length; i++) {
+                    const s = sparks[i];
+                    const a = s.angle + totalTime * s.speed;
+                    s.sprite.position.set(
+                        Math.cos(a) * s.radius,
+                        Math.sin(a * 1.6 + i) * s.yAmp,
+                        Math.sin(a) * s.radius
+                    );
+                    const sz = s.baseSize * (0.75 + 0.35 * Math.sin(totalTime * 12 + i)) * fadeOut;
+                    s.sprite.scale.set(sz, sz, 1);
+                    s.sprite.material.opacity = (0.55 + 0.4 * pulse) * fadeOut;
+                }
+            }
+        } else if (ufoGroup.userData && ufoGroup.userData._wasPhasing) {
+            ufoGroup.userData._wasPhasing = false;
+            if (phaseMats) {
+                for (let i = 0; i < phaseMats.length; i++) {
+                    const pm = phaseMats[i];
+                    pm.mat.opacity = pm.origOpacity;
+                    if (pm.mat.transparent !== pm.origTransparent) {
+                        pm.mat.transparent = pm.origTransparent;
+                        pm.mat.needsUpdate = true;
+                    }
+                }
+            }
+            if (ufoPhaseSparks) ufoPhaseSparks.visible = false;
+        }
     }
 
     if (appMode === 'READY') {
